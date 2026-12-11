@@ -860,8 +860,12 @@ function categoryPanel() {
 function importPanel(imp) {
   const counts = imp.items.reduce((a, x) => (a[x.state] = (a[x.state] || 0) + 1, a), {});
   const todo = imp.items.filter(x => x.state === '新增' || x.state === '更新');
+  const held = imp.items.filter(x => x.state === '不寫入' || x.state === '待確認');
+  const pill = st => (st === '錯誤' || st === '不寫入' ? 'bad' : st === '待確認' ? 'warn' : st === '略過' ? 'mute' : 'acc');
+  const nTxt = x => (x.n == null ? '' : '・' + (x.was != null && x.was !== x.n ? `${x.was} → ` : '') + x.n + ' 筆');
   return `<div class="panel" style="background:var(--paper)"><header><h2>${imp.busy ? '處理中…' : '檢查結果'}</h2><span class="sub">${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join('・')}</span></header>
-    <div class="filelist">${imp.items.filter(x => x.state !== '未變更').map(x => `<div class="f"><span>${esc(x.name)}</span><span class="pill ${x.state === '錯誤' ? 'bad' : x.state === '略過' ? 'mute' : 'acc'}">${x.state}${x.n != null ? '・' + x.n + ' 筆' : ''}</span>${x.err ? `<span class="e">${esc(x.err)}</span>` : ''}</div>`).join('') || '<div class="sub">所有檔案都和帳簿裡的一樣，不用更新。</div>'}</div>
+    ${held.length ? `<div class="callout">有 ${held.length} 個檔案的解析結果看起來不對，這次先不寫入，帳簿裡原本的資料不會動。確認檔案沒問題再重新選一次；筆數變少但確定是對的，可以按「仍要寫入」。</div>` : ''}
+    <div class="filelist">${imp.items.filter(x => x.state !== '未變更').map(x => `<div class="f"><span>${esc(x.name)}</span><span class="pill ${pill(x.state)}">${x.state}${nTxt(x)}</span>${x.err ? `<span class="e">${esc(x.err)}</span>` : ''}${x.state === '待確認' && !imp.busy ? `<button class="linkbtn" style="grid-column:1/-1;justify-self:end" data-act="impforce" data-id="${esc(x.id)}">仍要寫入</button>` : ''}</div>`).join('') || '<div class="sub">所有檔案都和帳簿裡的一樣，不用更新。</div>'}</div>
     <div class="toolbar" style="justify-content:flex-end"><button class="btn" data-act="impcancel">取消</button><button class="btn primary" data-act="impgo" ${todo.length && !imp.busy ? '' : 'disabled'}>寫入 ${todo.length} 個檔案</button></div></div>`;
 }
 let xlsxReady = null;
@@ -895,8 +899,12 @@ async function handleFiles(list) {
       const body = JSON.stringify(doc.rows || doc.holdings || doc);
       doc.hash = E.util.hash(body) + body.length.toString(36);
       const old = byId.get(id);
-      const state = !old ? '新增' : old.hash === doc.hash ? '未變更' : '更新';
-      items.push({ name: file.name, id, doc, state, n: doc.rows ? doc.rows.length : null, err: doc.problems && doc.problems.length ? doc.problems.join('；') : null });
+      let state = !old ? '新增' : old.hash === doc.hash ? '未變更' : '更新';
+      const chk = E.importCheck(doc, old);
+      if (state !== '未變更' && chk.block) state = '不寫入';
+      else if (state !== '未變更' && chk.confirm) state = '待確認';
+      const notes = [...new Set([...(doc.problems || []), ...chk.reasons])];
+      items.push({ name: file.name, id, doc, state, n: doc.rows || doc.holdings ? chk.n : null, was: chk.was, err: notes.length ? notes.join('；') : null });
     } catch (e) {
       const msg = /password|encrypt|CFB|ECMA-376/i.test(String(e.message)) ? '檔案有密碼保護，請在 Excel 移除密碼後另存再匯入' : e.message;
       items.push({ name: file.name, state: '錯誤', err: msg });
@@ -906,12 +914,15 @@ async function handleFiles(list) {
   S.import = { busy: false, items }; render();
 }
 async function runImport() {
-  const todo = S.import.items.filter(x => x.state === '新增' || x.state === '更新');
+  const byId = new Map(S.raw.map(f => [f._id, f]));
+  // 寫入前再檢查一次：解析失敗的一律不寫；筆數大減的只有按過「仍要寫入」才寫
+  const todo = S.import.items.filter(x => (x.state === '新增' || x.state === '更新') && (c => !c.block && (!c.confirm || x.forced))(E.importCheck(x.doc, byId.get(x.id))));
+  const held = S.import.items.filter(x => ['新增', '更新', '不寫入', '待確認'].includes(x.state)).length - todo.length;
   S.import.busy = true; render();
   const now = new Date().toISOString();
   const results = await Promise.all(todo.map(x => { x.doc.importedAt = now; return write('raw/' + x.id, x.doc); }));
   const ok = results.filter(Boolean).length;
-  S.import = null; toast(`已寫入 ${ok} 個檔案`); render();
+  S.import = null; toast(`已寫入 ${ok} 個檔案` + (held ? `，${held} 個解析有問題沒有寫入` : '')); render();
 }
 
 async function restoreBackup(file) {
@@ -1407,6 +1418,8 @@ async function importEinvoiceFile(file) {
     const id = E.fileDocId('einvoice', doc.file);
     const old = S.raw.find(f => f._id === id);
     if (old && old.hash === doc.hash) { toast('這份 CSV 已經匯入過了'); return; }
+    const chk = E.importCheck(doc, old);
+    if (chk.block || chk.confirm) { toast('這份 CSV 先不匯入：' + chk.reasons.join('；')); return; }
     if (await write('raw/' + id, doc)) {
       if (doc.month && monthsAvailable().includes(doc.month)) { S.month = doc.month; render(); }
       setTimeout(() => { const n = (S.res.einv || []).filter(x => x.date.slice(0, 7) === doc.month); toast(`已匯入 ${doc.rows.length} 張發票（${doc.from.slice(5)}～${doc.to.slice(5)}）・帳上找不到 ${n.filter(x => x.status === '帳上找不到').length} 張`); }, 400);
@@ -1845,6 +1858,7 @@ document.addEventListener('click', async e => {
   else if (a === 'mealdays') sheetMealDays();
   else if (a === 'stocksync') syncStockLedger(true);
   else if (a === 'impcancel') { S.import = null; render(); }
+  else if (a === 'impforce') { const x = S.import && S.import.items.find(i => i.id === t.dataset.id && i.state === '待確認'); if (x && confirmTwice(t, '確定覆蓋？再按一次')) { x.state = '更新'; x.forced = true; render(); } }
   else if (a === 'impgo') runImport();
   else if (a === 'delraw') { if (t.dataset.confirm) { if (await remove('raw/' + d.id)) toast('已刪除'); } else { t.dataset.confirm = '1'; t.textContent = '確認刪除？'; } }
   else if (a === 'delovr') { if (await remove('ovr/' + d.id)) toast('已移除規則'); }

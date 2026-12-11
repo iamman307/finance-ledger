@@ -382,6 +382,34 @@
     return { kind: 'einvoice', file: (month || 'unknown') + '_載具發票.csv', source: fileName, month, months, from: invoices[0] ? invoices[0].date : null, to: invoices.length ? invoices[invoices.length - 1].date : null, rows: invoices, problems };
   };
 
+  // ------------------------------------------------------------ 匯入防呆：解析結果看起來壞掉時不寫入
+  // 有效筆數：APP 要有日期和金額；其他種類的 parser 只會放進讀得懂的列。投資快照看持股＋外部資產。
+  E.importCount = function (doc) {
+    if (!doc) return { ok: 0, bad: 0 };
+    if (Array.isArray(doc.rows)) {
+      if (doc.kind !== 'app') return { ok: doc.rows.length, bad: 0 };
+      const ok = doc.rows.filter(r => r && r.date && r.amount != null).length;
+      return { ok, bad: doc.rows.length - ok };
+    }
+    if (Array.isArray(doc.holdings)) return { ok: doc.holdings.length + (doc.external || []).length, bad: 0 };
+    return { ok: 0, bad: 0 };
+  };
+  // doc：這次解析出來的；old：帳簿裡同一個檔案（沒有就 null）。
+  // block＝一定不寫（解析失敗）；confirm＝筆數比上次少很多，要使用者確認才寫。
+  E.IMPORT_DROP = 0.5;
+  E.importCheck = function (doc, old) {
+    const reasons = [];
+    const now = E.importCount(doc), before = old ? E.importCount(old) : null;
+    for (const p of (doc && doc.problems) || []) reasons.push(p);
+    if (!now.ok) reasons.push(before && before.ok ? `解析到 0 筆（帳簿裡原本有 ${before.ok} 筆）` : '解析到 0 筆');
+    else if (doc.kind === 'app' && now.bad > now.ok) reasons.push(`有 ${now.bad} 列讀不到日期或金額（讀得到的只有 ${now.ok} 列），欄位格式可能變了`);
+    if (reasons.length) return { block: true, confirm: false, reasons: [...new Set(reasons)], n: now.ok, was: before ? before.ok : null };
+    if (before && before.ok >= 10 && now.ok < before.ok * E.IMPORT_DROP) {
+      return { block: false, confirm: true, reasons: [`只解析到 ${now.ok} 筆，帳簿裡原本有 ${before.ok} 筆，少了一半以上`], n: now.ok, was: before.ok };
+    }
+    return { block: false, confirm: false, reasons: [], n: now.ok, was: before ? before.ok : null };
+  };
+
   // ------------------------------------------------------------ config from V2 tables
   E.configFromV2 = function (t) {
     const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== ''));
