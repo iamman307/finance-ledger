@@ -29,6 +29,8 @@ photos/YYYY-MM/*.jpg 收據照片（記一筆拍照時先存在裝置的 Indexed
 - 分類優先序：拆分規則 > 特殊規則 > 帳本對照；銀行：手動覆寫 > 自有帳戶 > 對手方規則 > 文字規則 > 待分類。
 
 ## 開發
+用 AI 助手改程式前，請先讀 [`AGENTS.md`](AGENTS.md)（公開 repo 的規則、發版步驟、疊 PR 的合併方式）。
+
 不需要 build。`index.html` 依序載入 `engine.js`（解析與計算）、`store.js`（GitHub 資料層）、`app.js`（介面）。
 發版時更新 `index.html` / `sw.js` 的版本字串。發版前跑：
 

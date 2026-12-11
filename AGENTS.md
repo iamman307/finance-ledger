@@ -1,0 +1,46 @@
+# 給改這個 repo 的 AI 助手（Claude、Duet 等）
+
+開始改之前先讀這份和 `README.md`。這份只放通用規則；功能需求與進度由專案擁有者另外提供。
+
+## 絕對不能做的
+- **這個 repo 是公開的。** 不要把任何真實帳目、金額、人名、帳號、token、原始檔或截圖放進程式、測試、PR 描述、commit 訊息或歷史紀錄。測試一律用假資料（例如「小美」「阿哲」「₫400.000」）。
+- 不要改帳本資料 repo（private）；這個 repo 只放程式。
+- 不要用 inline 事件（`onclick="…"`），一律用 `data-act`；不要從外部網域載入 script（`index.html` 有 CSP，會被擋）。
+- 不要改會讓使用者需要清除網站資料（PWA）的東西；token 只存在裝置的瀏覽器。
+
+## 每個 PR 都要做
+（只改說明文件、不影響 App 的 PR 不用改版本號和 CHANGELOG。）
+
+1. **版本號**：同時改 `index.html` 三個 `<script>` 的 `?v=`，以及 `sw.js` 的 `ASSETS`（含 `jsQR.js?v=`）。
+2. **CHANGELOG.md** 最上面加一段 `## x.y.z — YYYY-MM-DD`，用白話寫「使用者會看到什麼改變」。
+3. **測試全過**：
+   ```
+   node tests/engine.test.cjs
+   node tests/store.test.cjs
+   node --check engine.js && node --check store.js && node --check app.js
+   ```
+   新的計算或判斷邏輯盡量放 `engine.js`，並在 `tests/engine.test.cjs` 補測試。
+4. **PR 描述**：Before／After／How，加上測試結果。資料結構有變（新欄位、新的 ovr kind）要在描述裡寫清楚。
+
+## 程式慣例
+- 外幣金額字串一律用 `E.fxAmount(字串, 幣別)` 讀（越南盾／日幣／韓元的 `450.000` 是 450,000）；幣別符號用 `E.curSym`、名稱用 `E.CUR_NAME`。
+- 旅行設定一律用 `E.tripList(config)`／`E.tripById`，不要直接讀 `config.main.trip`（舊欄位）。
+- 照片佇列走 `store.js` 的 photoq（IndexedDB）；`queuePhoto` 是 async，回傳有沒有存進裝置。
+- 讀寫資料走 `S.db.doc(...)`／`write()`，不要直接呼叫 GitHub API。
+- `app.js` 包在 IIFE 裡，瀏覽器測試時 `page.evaluate` 拿不到內部函式；請用畫面操作（點 `data-act` 按鈕）測。
+
+## 一次開多個 PR（疊著開）
+- 彼此不相關、或只有一個 PR：從 `main` 開。
+- 有先後關係：第二個以後從前一個 PR 的分支開，PR 的 base 設成前一個分支，描述寫「疊在 #N 上面」。
+- **從最底下那個開始依序合併。** 這個 repo 用 **squash 合併**，所以底下那個合併後，上面的分支要接到新的 main，只留自己的 commit：
+  ```
+  git fetch origin
+  git rebase --onto origin/main <底下分支合併前的 head> <上面分支>
+  git push --force-with-lease origin <上面分支>
+  ```
+  然後把那個 PR 的 base 改成 `main`，測試過了再合併。
+- **全部合完之前不要刪底下的分支**（base 不見，上面的 PR 可能被 GitHub 關掉）。
+- **同一時間只讓一方動分支。** 動之前先 `git fetch`；遠端有別人的新 commit 就以遠端為準，不要 force push 蓋掉別人的 commit。
+
+## Review
+PR 開好後由專案擁有者轉給另一個 Claude 對話 review。合併前會再跑一次上面的測試，並在瀏覽器實際操作新功能。
