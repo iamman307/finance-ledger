@@ -1196,6 +1196,31 @@
     }
     return { rows: rows.concat(refunds), mine, gross, others: gross - mine, by, byAcct, fxAmt, cashFx, refund, count: rows.length + refunds.length };
   };
+  // ------------------------------------------------------------ 旅行預算（台幣，只算我負擔的部分，退稅已扣掉）
+  // trip.budget：整趟上限；trip.budgetBy：{ 餐飲: 15000, … } 各類別上限（可只設幾個）。
+  // 出發前買的（機票、住宿）也算進預算；旅行中依剩下的天數算「每天還能花」。
+  E.tripBudget = function (trip, sm, today) {
+    const budget = +(trip && trip.budget) || 0;
+    const by = trip && trip.budgetBy && typeof trip.budgetBy === 'object' ? trip.budgetBy : {};
+    const catKeys = Object.keys(by).filter(k => +by[k] > 0);
+    if (!trip || (!budget && !catKeys.length)) return null;
+    sm = sm || { rows: [], mine: 0, by: {} };
+    const pre = sm.rows.filter(r => r.date < trip.start).reduce((a, r) => a + (r.type === 'Income' ? -r.amount : r.amount), 0);
+    const spent = sm.mine, days = E.tripDays(trip) || 1;
+    const phase = !today || today < trip.start ? 'before' : today > trip.end ? 'after' : 'during';
+    const daysLeft = phase === 'during' ? Math.round((Date.parse(trip.end) - Date.parse(today)) / 864e5) + 1 : phase === 'before' ? days : 0;
+    const left = budget ? budget - spent : null;
+    // 照進度：出發前花的照算，旅行中的部分平均分到每一天；到今天（含）應該花掉多少
+    const elapsed = phase === 'during' ? days - daysLeft + 1 : phase === 'after' ? days : 0;
+    const paceSpent = budget ? Math.max(pre, 0) + Math.max(0, budget - Math.max(pre, 0)) * elapsed / days : null;
+    const cats = catKeys.map(k => { const cap = +by[k], used = sm.by[k] || 0; return { cat: k, budget: cap, spent: used, left: cap - used, ratio: used / cap }; })
+      .sort((a, b) => b.ratio - a.ratio);
+    return {
+      budget: budget || null, spent, left, ratio: budget ? spent / budget : null, over: budget ? spent > budget : false,
+      pre, phase, days, daysLeft, elapsed, perDay: budget && phase !== 'after' && daysLeft ? Math.max(0, left) / daysLeft : null,
+      paceSpent, ahead: budget && phase === 'during' ? spent - paceSpent : null, cats,
+    };
+  };
   // ------------------------------------------------------------ 代墊對象（每人要收多少）
   E.whoName = s => txt(s).replace(/^(旅伴|代墊|朋友)\s*[：:]\s*/, '').replace(/\s+/g, ' ').trim();
   E.parseWho = function (text, amount, rate) {
