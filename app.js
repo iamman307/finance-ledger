@@ -1068,7 +1068,7 @@ function bindManualPhoto(id) {
         msg.textContent = files.length > 1 ? `處理中…（${k + 1}/${files.length}）` : '處理中…';
         const r = await readReceipt(file);
         const path = `photos/${String(body.date).slice(0, 7)}/${body.id || id}-${Date.now().toString(36)}${k}.jpg`;
-        S.db.queuePhoto(path, r.photo.b64); list.push(path);
+        if (!(await S.db.queuePhoto(path, r.photo.b64))) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); list.push(path);
         if (r.invoice && !body.inv) {
           Object.assign(body, { inv: r.invoice.inv, seller: r.invoice.seller });
           if (!(body.items || []).length) body.items = r.invoice.items.slice(0, 40).map(i => [i.name, i.qty, i.price]);
@@ -1664,7 +1664,7 @@ function saveQuick(again) {
   if (inv && !Q.dupOk && S.manual.some(m => m.inv === inv.inv)) { Q.dupOk = true; toast('這張發票已經記過了，確定要再記一次就再按一次'); return; }
   if (inv) Object.assign(body, { inv: inv.inv, seller: inv.seller, items: inv.items.slice(0, 40).map(i => [i.name, i.qty, i.price]), via: 'receipt' });
   if (Q.type === 'Expense') body.receipt = foreign ? 'none' : (Q.receipt || 'carrier');
-  if (Q.photo && S.db.queuePhoto) { body.photos = [`photos/${body.date.slice(0, 7)}/${id}.jpg`]; if (!S.db.queuePhoto(body.photos[0], Q.photo.b64)) toast('手機空間不足，照片只暫存在這次開啟中，請保持網路連線'); }
+  if (Q.photo && S.db.queuePhoto) { body.photos = [`photos/${body.date.slice(0, 7)}/${id}.jpg`]; S.db.queuePhoto(body.photos[0], Q.photo.b64).then(kept => { if (!kept) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); }); }
   S.db.doc('manual/' + id).set(body).catch(() => {}); // queued on this device; syncs in the background
   toast(`已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`);
   if (again) { $('#q-amt').value = ''; $('#q-desc').value = ''; Q.main = null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
