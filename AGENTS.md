@@ -11,14 +11,20 @@
 ## 每個 PR 都要做
 （只改說明文件、不影響 App 的 PR 不用改版本號和 CHANGELOG。）
 
-1. **版本號**：同時改 `index.html` 三個 `<script>` 的 `?v=`，以及 `sw.js` 的 `ASSETS`（含 `jsQR.js?v=`）。
-2. **CHANGELOG.md** 最上面加一段 `## x.y.z — YYYY-MM-DD`，用白話寫「使用者會看到什麼改變」。
+1. **版本號**：同時改 `index.html` 三個 `<script>` 的 `?v=`，以及 `sw.js` 的 `ASSETS`（含 `jsQR.js?v=`）。用腳本一次改好：
+   ```
+   node scripts/bump.cjs 1.25.0     # 或 patch／minor／major
+   ```
+   它會改好上面這些地方、在 CHANGELOG 最上面插入空段落，並跑完第 3 步的全部測試。
+2. **CHANGELOG.md** 最上面加一段 `## x.y.z — YYYY-MM-DD`，用白話寫「使用者會看到什麼改變」（把腳本插入的「- 」補上內容）。
 3. **測試全過**：
    ```
    node tests/engine.test.cjs
    node tests/store.test.cjs
+   node tests/bump.test.cjs
    node --check engine.js && node --check store.js && node --check app.js
    ```
+   開 PR 前可以跑 `node scripts/bump.cjs --check`：確認版本號一致、CHANGELOG 最上面是這個版本而且不是空的，再跑一次全部測試。
    新的計算或判斷邏輯盡量放 `engine.js`，並在 `tests/engine.test.cjs` 補測試。
 4. **PR 描述**：Before／After／How，加上測試結果。資料結構有變（新欄位、新的 ovr kind）要在描述裡寫清楚。
 
