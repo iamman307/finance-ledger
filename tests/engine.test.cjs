@@ -348,3 +348,21 @@ console.log('vnd ok');
   assert.deepStrictEqual(P('A 1.500；B', 2000, null), [['A', 2], ['B', 1998]]); // 沒有外幣記號的點照舊是小數
 }
 console.log('vnd thousand-dots ok');
+{ // 匯入防呆：解析失敗或筆數大減時不寫入
+  const rows = n => Array.from({ length: n }, (_, i) => ({ date: '2030-10-' + String(1 + (i % 28)).padStart(2, '0'), amount: 100 + i }));
+  const old = { kind: 'card', rows: rows(154) };
+  let c = E.importCheck({ kind: 'card', rows: [], problems: ['沒有解析到任何交易，請確認是玉山信用卡帳單 xlsx'] }, old);
+  assert.ok(c.block && !c.confirm); assert.ok(c.reasons.some(r => r.includes('154')));
+  c = E.importCheck({ kind: 'bank', rows: [], problems: [] }, { kind: 'bank', rows: rows(40) }); // 表頭對了但日期格式變了：0 筆
+  assert.ok(c.block); assert.strictEqual(c.was, 40);
+  c = E.importCheck({ kind: 'bank', rows: [], problems: [] }, null); assert.ok(c.block); // 新檔案 0 筆也不寫
+  c = E.importCheck({ kind: 'card', rows: rows(30), problems: [] }, old); assert.ok(!c.block && c.confirm); // 154 → 30
+  c = E.importCheck({ kind: 'card', rows: rows(150), problems: [] }, old); assert.ok(!c.block && !c.confirm); // 小幅變動照寫
+  c = E.importCheck({ kind: 'card', rows: rows(3), problems: [] }, { kind: 'card', rows: rows(6) }); assert.ok(!c.confirm); // 原本很少筆不擋
+  const appDoc = { kind: 'app', rows: [...rows(2), ...Array.from({ length: 5 }, () => ({ date: '2030-10-01', amount: null }))], problems: [] };
+  c = E.importCheck(appDoc, null); assert.ok(c.block); assert.strictEqual(c.n, 2); // 金額欄讀不到
+  c = E.importCheck(app, null); assert.ok(!c.block); assert.strictEqual(c.n, 3); // 正常 APP 檔的期間註腳列不算壞
+  c = E.importCheck({ kind: 'invest', holdings: [], external: [] }, { kind: 'invest', holdings: [{}, {}] }); assert.ok(c.block);
+  c = E.importCheck({ kind: 'invest', holdings: [{}], external: [] }, null); assert.ok(!c.block);
+}
+console.log('import guard ok');
