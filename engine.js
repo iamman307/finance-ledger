@@ -1124,6 +1124,17 @@
   E.isFormula = v => /[+\-*/×÷()（）＋－]/.test(txt(v).replace(/^-/, ''));
 
   // ------------------------------------------------------------ 旅行：外幣記帳的彙總
+  // 幣別符號；外幣金額可以用這些記號標示（越南盾常寫 ₫、đ 或 VND）
+  E.CUR_SYM = { JPY: '¥', USD: 'US$', KRW: '₩', EUR: '€', VND: '₫' };
+  E.curSym = c => E.CUR_SYM[c] || c || '';
+  E.FX_MARK = /[¥￥円₫đ]|VND/i;
+  E.FX_MARK_G = /[¥￥円₫đ]|VND/gi;
+  E.CUR_NAME = { JPY: '日幣', VND: '越南盾', USD: '美金', KRW: '韓元', EUR: '歐元' };
+  // 沒有小數的幣別：收據常用「點」當千分位（越南 450.000₫＝45 萬），這些幣別的 450.000 要當 450000
+  E.ZERO_DEC = ['JPY', 'VND', 'KRW'];
+  E.thousandDots = v => String(v ?? '').replace(/\d+(?:\.\d+)+/g, t => /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '') : t);
+  // 外幣金額字串 → 數字（拿掉幣別記號；沒有小數的幣別把點當千分位）
+  E.fxAmount = (v, cur) => { const raw = String(v ?? '').replace(E.FX_MARK_G, ''); return E.calcAmount(E.ZERO_DEC.includes(cur) || E.FX_MARK.test(String(v ?? '')) ? E.thousandDots(raw) : raw); };
   E.TRIP_CATS = ['餐飲', '交通', '住宿', '購物', '藥妝', '門票娛樂', '其他'];
   E.tripActive = (trip, date) => !!(trip && trip.on && date && date >= trip.start && date <= trip.end);
   // 多趟旅行：config.main.trips（舊資料只有 config.main.trip 也能讀）
@@ -1172,10 +1183,11 @@
     parts.push(cur);
     const out = parts.map(x => x.replace(/[（(][^)）]*[)）]?/g, '').trim()).filter(x => x && !/^已(收回|結清)$/.test(x)).map(p => {
       if (/\d\s*人/.test(p)) return { who: p, amt: null };
-      const m = p.match(/^(.*?)\s*(?:NT\$)?\s*(¥|￥|円)?\s*(\d[\d,]*(?:\.\d+)?)\s*(¥|￥|円|元)?/);
+      if (E.FX_MARK.test(p)) p = E.thousandDots(p); // ¥、₫ 都是沒有小數的幣別
+      const m = p.match(/^(.*?)\s*(?:NT\$)?\s*(¥|￥|円|₫|VND)?\s*(\d[\d,]*(?:\.\d+)?)\s*(¥|￥|円|₫|đ|VND|元)?/i);
       if (!m) return { who: p, amt: null };
       let v = +m[3].replace(/,/g, '');
-      if ((m[2] || /[¥￥円]/.test(m[4] || '')) && rate) v = v * rate;
+      if ((m[2] || E.FX_MARK.test(m[4] || '')) && rate) v = v * rate;
       return { who: m[1].trim() || '（未指名）', amt: Math.round(v) };
     });
     return E.fillWho(out, amount);

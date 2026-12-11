@@ -229,19 +229,19 @@ function rowPeople(r) {
   if (rv) return rv.people.filter(p => !/^（/.test(p.who));
   return r.splitWith ? [{ who: E.whoName(r.splitWith), amt: null }] : [];
 }
-// 金額字串 → 台幣；有 ¥ 或 円 時用匯率換算，否則用 conv（例如旅行時整張單是日圓）
-function moneyTwd(str, rate, conv) {
+// 金額字串 → 台幣；有 ¥、円、₫、đ 或 VND 時用匯率換算，否則用 conv（例如旅行時整張單是外幣）
+function moneyTwd(str, rate, conv, cur) {
   const raw = String(str ?? '').trim(); if (!raw) return null;
-  const yen = /[¥￥円]/.test(raw); const v = E.calcAmount(raw.replace(/[¥￥円]/g, ''));
+  const fx = E.FX_MARK.test(raw); const v = fx || conv ? E.fxAmount(raw, cur) : E.calcAmount(raw);
   if (v == null || isNaN(v)) return NaN;
-  if (yen && rate) return Math.round(v * rate);
+  if (fx && rate) return Math.round(v * rate);
   return conv ? conv(v) : v;
 }
 // 讀代墊對象：回傳 {splits, splitWith, myShare} 或 {err}
-function readWho(box, total, myShare, rate, conv) {
+function readWho(box, total, myShare, rate, conv, cur) {
   const rows = box ? [...box.querySelectorAll('.whorow')].map(el => ({ who: E.whoName(el.querySelector('.who-n').value), a: el.querySelector('.who-a').value })).filter(x => x.who) : [];
   if (!rows.length) return { splits: null, splitWith: null, myShare };
-  for (const x of rows) { x.amt = x.a.trim() === '' ? null : moneyTwd(x.a, rate, conv); if (x.amt != null && (isNaN(x.amt) || x.amt < 0)) return { err: `${x.who} 的金額看不懂` }; }
+  for (const x of rows) { x.amt = x.a.trim() === '' ? null : moneyTwd(x.a, rate, conv, cur); if (x.amt != null && (isNaN(x.amt) || x.amt < 0)) return { err: `${x.who} 的金額看不懂` }; }
   const given = rows.filter(x => x.amt != null).reduce((a, x) => a + x.amt, 0), blanks = rows.filter(x => x.amt == null);
   if (myShare == null) {
     if (blanks.length) return { err: '填「我負擔金額」，或每個人各自的金額' };
@@ -276,7 +276,7 @@ function tripPanels() {
 // 旅行回顧：所有去過／排好的旅行
 function tripReview() {
   const list = E.tripList(S.config).slice().reverse();
-  const sym = c => ({ JPY: '¥', USD: 'US$', KRW: '₩', EUR: '€' }[c] || c || '');
+  const sym = E.curSym;
   const rows = list.map(t => { const sm = E.tripSummary(S.res.ledger, t) || { mine: 0, count: 0, by: {} }; const owed = tripOwed(t);
     const top = Object.entries(sm.by).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${esc(k)} ${wan(v)}`).join('・');
     const st = todayISO() < t.start ? '還沒出發' : todayISO() <= t.end ? '旅行中' : '';
@@ -293,7 +293,7 @@ function tripPanel(t) {
   const sm = E.tripSummary(S.res.ledger, t); const active = E.tripActive(t, todayISO());
   const cats = Object.entries(sm.by).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...cats.map(c => Math.abs(c[1])));
-  const sym = { JPY: '¥', USD: 'US$', KRW: '₩', EUR: '€' }[t.cur] || t.cur;
+  const sym = E.curSym(t.cur);
   return `<section class="panel"><header><h2>✈️ ${esc(t.name || '旅行')}</h2><span style="display:flex;gap:6px;align-items:center">${active ? '<span class="pill ok">旅行中</span>' : t.on ? '<span class="pill mute">已設定</span>' : ''}<button class="btn small" data-act="tripedit" data-id="${esc(t.id)}">設定</button></span></header>
     <div class="sub">${esc(t.start)} ～ ${esc(t.end)}・匯率 ${t.rate}${active && !t.landedAt ? '・記一筆會自動用' + esc(sym) + '輸入、算進這趟旅行' : ''}</div>
     ${active && todayISO() >= t.end ? (t.landedAt ? `<div class="sub">🛬 ${esc(new Date(t.landedAt).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }))} 已回國，之後記的帳算日常（需要時可在記帳時點「改回算進」）。<button class="linkbtn" data-act="tripunland" data-id="${esc(t.id)}">取消</button></div>` : `<div class="chips"><button type="button" class="chip" data-act="triplanded" data-id="${esc(t.id)}">🛬 我回台灣了（之後記的帳不算進旅行）</button></div>`) : ''}
@@ -310,7 +310,7 @@ function sheetTrip(id) {
   const n = isNew ? 0 : (E.tripSummary(S.res.ledger, t) || {}).count || 0;
   openSheet(`<h3>${isNew ? '新增旅行' : '旅行設定'}</h3><div class="sub">旅行期間記一筆會直接輸入外幣、換成台幣，並算進「娛樂與個人享受・旅遊」，不占日常餐費和加菜額度。出發前 120 天內記的帳可以選擇算進這趟（機票、住宿）。</div>
     <form class="form" id="tripform" data-id="${esc(isNew ? '' : t.id)}">
-      <div class="fields2"><div class="field"><label for="t-name">名稱（地點）</label><input id="t-name" name="name" value="${esc(t.name || '')}" placeholder="例如：大阪"></div><div class="field"><label for="t-cur">幣別</label><select id="t-cur" name="cur">${opt([['JPY', '日幣 JPY'], ['USD', '美金 USD'], ['KRW', '韓元 KRW'], ['EUR', '歐元 EUR'], ['TWD', '台幣（國內旅遊）']], t.cur)}</select></div></div>
+      <div class="fields2"><div class="field"><label for="t-name">名稱（地點）</label><input id="t-name" name="name" value="${esc(t.name || '')}" placeholder="例如：大阪"></div><div class="field"><label for="t-cur">幣別</label><select id="t-cur" name="cur">${opt([['JPY', '日幣 JPY'], ['USD', '美金 USD'], ['KRW', '韓元 KRW'], ['EUR', '歐元 EUR'], ['VND', '越南盾 VND'], ['TWD', '台幣（國內旅遊）']], t.cur)}</select></div></div>
       <div class="fields2"><div class="field"><label for="t-start">出發</label><input id="t-start" name="start" type="date" value="${esc(t.start)}"></div><div class="field"><label for="t-end">回國</label><input id="t-end" name="end" type="date" value="${esc(t.end)}"></div></div>
       <div class="fields2"><div class="field"><label for="t-rate">匯率（1 外幣＝幾台幣）</label><input id="t-rate" name="rate" inputmode="decimal" value="${t.rate}"></div><div class="field"><label for="t-cash">外幣現金帳戶</label><input id="t-cash" name="cashAccount" value="${esc(t.cashAccount || '')}"></div></div>
       <div class="field"><label for="t-cashstart">帶出門的外幣現金（可留空）</label><input id="t-cashstart" name="cashStart" inputmode="numeric" value="${t.cashStart ?? ''}" placeholder="例如 100000，卡片會顯示還剩多少"></div>
@@ -318,6 +318,17 @@ function sheetTrip(id) {
       <p class="sub" style="margin:0">改匯率只影響之後記的；已記的保留當時的匯率。刷卡的最後以信用卡帳單的台幣為準。</p>
     </form>
     <div class="acts">${!isNew && !n ? `<button class="btn danger" data-act="tripdel" data-id="${esc(t.id)}">刪除這趟</button>` : ''}<button class="btn" data-act="closesheet">取消</button><button class="btn primary" data-act="tripsave">儲存</button></div>`);
+  // 換幣別時，外幣現金帳戶跟著換（還是預設名稱或空白才換）；匯率明顯不是這個幣別的就清掉
+  const cashName = c => (E.CUR_NAME[c] ? E.CUR_NAME[c] + '現金' : '');
+  const curSel = $('#t-cur'); let prev = curSel.value;
+  curSel.addEventListener('change', () => {
+    const c = curSel.value, cash = $('#t-cash'), rate = $('#t-rate');
+    if (!cash.value.trim() || Object.keys(E.CUR_NAME).some(k => cash.value.trim() === cashName(k))) cash.value = cashName(c);
+    const r = +String(rate.value).replace(/,/g, '');
+    if (c === 'VND' ? r >= 0.01 : c === 'TWD' ? false : (prev === 'VND' && r > 0 && r < 0.01)) { rate.value = ''; rate.placeholder = c === 'VND' ? '例如 0.0012' : ''; }
+    if (c === 'TWD') rate.value = '1';
+    prev = c;
+  });
 }
 async function saveTrips(trips, msg) {
   try { await S.db.doc('config/main').update({ trips, trip: null }); closeSheet(); if (msg) toast(msg); return true; } catch (e) { toast('儲存失敗：' + e.message); return false; }
@@ -327,6 +338,7 @@ async function saveTrip() {
   const rate = +String(f.rate).replace(/,/g, '');
   if (!f.start || !f.end || f.end < f.start) { toast('回國日期要在出發之後'); return; }
   if (!(rate > 0) && f.cur !== 'TWD') { toast('匯率要大於 0'); return; }
+  if (f.cur === 'VND' && rate >= 0.01) { toast('越南盾匯率是 1 越南盾＝幾台幣，大約 0.001 左右，再確認一下'); return; }
   const list = E.tripList(S.config).map(x => ({ ...x }));
   const old = list.find(x => x.id === id) || {};
   const others = list.filter(x => x.id !== id);
@@ -952,7 +964,7 @@ function sheetEditRow(key) {
       <div class="fields2"><div class="field"><label for="f-main">主分類</label><select id="f-main" name="main"><option value="">（未分類）</option>${opt(mainOptions(), r.main || '')}</select></div>
       <div class="field"><label for="f-sub">次分類</label><input id="f-sub" name="sub" list="sublist" value="${esc(r.sub || '')}"><datalist id="sublist">${subOptions(r.main).map(s => `<option value="${esc(s)}">`).join('')}</datalist></div></div>
       <div class="fields2"><div class="field"><label for="f-share">我負擔金額${r.fx ? '（台幣）' : '（代墊時填）'}</label><input id="f-share" name="myShare" inputmode="decimal" value="${r.share ?? ''}" placeholder="全部是我的就留空"></div></div>
-      ${whoEditor('f-who', rowPeople(r))}${r.fx ? '<div class="sub" style="margin-top:-6px">金額前面加 ¥ 就會用這筆的匯率換成台幣，例如 ¥4500。</div>' : ''}
+      ${whoEditor('f-who', rowPeople(r))}${r.fx ? (r.fx.cur === 'VND' ? '<div class="sub" style="margin-top:-6px">金額前面加 ₫ 就會用這筆的匯率換成台幣，例如 ₫450000。</div>' : '<div class="sub" style="margin-top:-6px">金額前面加 ¥ 就會用這筆的匯率換成台幣，例如 ¥4500。</div>') : ''}
       <div class="chips" data-gross="${r.gross ?? r.amount}">${[['1/2', .5], ['1/3', 1 / 3], ['1/4', .25], ['2/4', .5], ['2/3', 2 / 3]].map(([l, f]) => `<button type="button" class="chip" data-act="sharefrac" data-f="${f}">我出 ${l}</button>`).join('')}</div>
       <div class="fields2"><div class="field"><label for="f-ess">必要性</label><select id="f-ess" name="essential">${opt([['', '—'], ['必要', '必要'], ['非必要', '非必要']], r.essential || '')}</select></div>
       <div class="field"><label for="f-fix">固定／變動</label><select id="f-fix" name="fixed">${opt([['', '—'], ['固定', '固定'], ['變動', '變動']], r.fixed || '')}</select></div></div>
@@ -986,7 +998,8 @@ function itemsEditor(m, r) {
 }
 function readItems() {
   const box = $('#f-items'); if (!box) return undefined;
-  const n = v => { const x = E.calcAmount(String(v || '').replace(/[¥$,]/g, '')); return isNaN(x) ? null : x; };
+  const cur = box.dataset.cur || null;
+  const n = v => { const s = String(v || '').replace(/[$,]/g, ''); const x = cur || E.FX_MARK.test(s) ? E.fxAmount(s, cur) : E.calcAmount(s); return x == null || isNaN(x) ? null : x; };
   const out = [];
   for (const el of box.querySelectorAll('.itemrow')) {
     const name = el.querySelector('.it-n').value.trim(), qty = n(el.querySelector('.it-q').value), price = n(el.querySelector('.it-p').value);
@@ -1008,7 +1021,7 @@ function renderItemsSum() {
   const box = $('#f-items'), out = $('#f-items-sum'); if (!box || !out) return;
   const r = readItems(); if (r.err) { out.textContent = r.err; return; }
   if (!r.items.length) { out.textContent = ''; return; }
-  const sym = box.dataset.cur ? (box.dataset.cur === 'JPY' ? '¥' : box.dataset.cur + ' ') : '';
+  const sym = box.dataset.cur ? (['JPY', 'VND'].includes(box.dataset.cur) ? E.curSym(box.dataset.cur) : box.dataset.cur + ' ') : '';
   const total = r.items.reduce((a, [, q, p]) => a + q * p, 0), bill = +box.dataset.total || 0;
   const groups = itemGroups(r.items);
   const diff = Math.round((bill - total) * 100) / 100;
@@ -1410,7 +1423,9 @@ function einvQuick(inv) {
   sheetQuick({ amount: x.total, date: x.date, desc: x.store + (items ? ' ' + items : ''), main: prev ? prev.main : null, account: prev ? prev.account : null, einv: x, prevSub: prev ? prev.sub : null });
 }
 // ---------------------------------------------------------------- 手勢：整頁左右滑切換分頁、明細紀錄左滑出現「複製」
-const amtOf$ = sel => { const el = $(sel); const v = el ? E.calcAmount(el.value) : null; return v == null || isNaN(v) ? 0 : v; };
+const qCur = () => (Q.trip && Q.cur && Q.cur !== 'TWD' ? Q.cur : null);
+const qCalc = v => (qCur() ? E.fxAmount(v, qCur()) : E.calcAmount(v)); // 旅行時用外幣規則讀（越南盾 450.000＝45 萬）
+const amtOf$ = sel => { const el = $(sel); const v = el ? qCalc(el.value) : null; return v == null || isNaN(v) ? 0 : v; };
 const SW = { mode: null };
 const SWIPE_W = 88;
 const a0 = el => el && el.dataset ? el.dataset.act : null;
@@ -1566,12 +1581,12 @@ function tripOn() { return !!(Q.trip && !Q.tripOff); }
 function renderFx() {
   const b = $('#q-cur'), box = $('#q-fx'); if (!b || !box) return;
   const foreign = Q.cur && Q.cur !== 'TWD';
-  b.textContent = foreign ? ({ JPY: '¥', USD: 'US$', KRW: '₩', EUR: '€' }[Q.cur] || Q.cur) : 'NT$';
+  b.textContent = foreign ? E.curSym(Q.cur) : 'NT$';
   b.classList.toggle('on', !!foreign); b.disabled = !Q.trip;
   const amt = amtOf$('#q-amt');
   const raw = ($('#q-amt') || {}).value || '', calcBox = $('#q-calc');
-  if (calcBox) { const v = E.calcAmount(raw); calcBox.textContent = E.isFormula(raw) ? (isNaN(v) ? '算式看不懂，再檢查一下' : '= ' + fmt(v)) : ''; calcBox.hidden = !E.isFormula(raw); }
-  box.textContent = foreign ? (amt ? `≈ NT$ ${fmt(Math.round(amt * Q.trip.rate))}（匯率 ${Q.trip.rate}）` : `輸入${Q.cur === 'JPY' ? '日幣' : Q.cur}金額，匯率 ${Q.trip.rate}`) : '';
+  if (calcBox) { const v = qCalc(raw); calcBox.textContent = E.isFormula(raw) ? (isNaN(v) ? '算式看不懂，再檢查一下' : '= ' + fmt(v)) : ''; calcBox.hidden = !E.isFormula(raw); }
+  box.textContent = foreign ? (amt ? `≈ NT$ ${fmt(Math.round(amt * Q.trip.rate))}（匯率 ${Q.trip.rate}）${Q.cur === 'VND' && amt < 1000 ? '・越南盾不到 1,000，確定沒少打 0？' : ''}` : `輸入${E.CUR_NAME[Q.cur] || Q.cur}金額，匯率 ${Q.trip.rate}${E.ZERO_DEC.includes(Q.cur) ? '（450.000 會當成 450,000）' : ''}`) : '';
   box.hidden = !foreign;
   const sl = document.querySelector('label[for="m-share"]'); if (sl) sl.textContent = foreign ? `我負擔金額（${Q.cur}）` : '我負擔金額';
 }
@@ -1608,7 +1623,7 @@ function applyTemplate(i) {
 }
 function saveQuick(again) {
   const f = Object.fromEntries(new FormData($('#qform')));
-  const amount = E.calcAmount(f.amount);
+  const amount = qCalc(f.amount);
   if (amount == null || isNaN(amount) || !amount) { toast(isNaN(amount) ? '金額的算式看不懂，再檢查一下' : '先輸入金額'); $('#q-amt').focus(); return; }
   if (amount < 0) { toast('金額算出來是負的，再檢查一下'); return; }
   const trip = tripOn() && (Q.type === 'Expense' || Q.type === 'Income') ? Q.trip : null;
@@ -1616,12 +1631,12 @@ function saveQuick(again) {
   if (trip && Q.type === 'Expense') { Q.main = '娛樂與個人享受'; Q.sub = '旅遊'; }
   if (Q.type === 'Expense' && !Q.main) { toast('選一個分類'); return; }
   const detail = (S.config.detailMap || []).find(d => d.main === Q.main && d.sub === Q.sub) || (S.config.detailMap || []).find(d => d.main === Q.main);
-  let share = f.myShare === '' || f.myShare == null ? null : E.calcAmount(f.myShare);
+  let share = f.myShare === '' || f.myShare == null ? null : qCalc(f.myShare);
   if (share != null && (isNaN(share) || share < 0 || share > amount)) { toast('我負擔金額要介於 0 和總金額之間'); return; }
   const foreign = Q.trip && Q.cur && Q.cur !== 'TWD' ? { cur: Q.cur, amt: amount, rate: +Q.trip.rate } : null;
   const twd = foreign ? Math.round(amount * foreign.rate) : amount;
   if (foreign && share != null) share = Math.round(share * foreign.rate);
-  const who = readWho($('#q-who'), twd, share, foreign && foreign.rate, foreign ? v => Math.round(v * foreign.rate) : null);
+  const who = readWho($('#q-who'), twd, share, foreign && foreign.rate, foreign ? v => Math.round(v * foreign.rate) : null, foreign && foreign.cur);
   if (who.err) { toast(who.err); return; }
   share = who.myShare;
   const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
