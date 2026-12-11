@@ -512,16 +512,22 @@
     for (const m of state.manual || []) {
       if (!m.date || m.amount == null) continue;
       const type = m.txType || 'Expense';
-      const share = m.myShare != null && m.myShare !== '' ? +m.myShare : null;
+      const paidBy = type === 'Expense' && E.whoName(m.paidBy || '') || null; // 旅伴先付：amount 是我那份，錢由對方出
+      const share = !paidBy && m.myShare != null && m.myShare !== '' ? +m.myShare : null;
       app.push({
         key: 'M|' + m.id, src: 'MANUAL', date: m.date, month: ym(m.date), book: '手動', file: '手動新增', bill: m.sub || m.main || '', desc: m.desc || '',
         amount: share != null ? share : +m.amount, gross: +m.amount, share, splitWith: m.splitWith || null, splits: Array.isArray(m.splits) ? m.splits : null, cardKey: m.cardKey || null, account: m.account || '', member: '自己', rawType: '', ledger: '', type, life: type === 'Expense' && m.life !== 0 ? 1 : 0,
         main: m.main || null, sub: m.sub || null, essential: m.essential || null, fixed: m.fixed || null, note: m.memo || null, split: null, include: 1, dup: 0, edited: false, manualId: m.id, inv: m.inv || null, receipt: E.RECEIPTS.includes(m.receipt) ? m.receipt : null, fx: m.fx || null, trip: m.trip || null, tripCat: m.tripCat || null,
+        ...(paidBy ? { paidBy, paidTotal: m.paidTotal != null ? +m.paidTotal : null, splitWith: null, splits: null } : {}),
       });
     }
     const settles = ovr.filter(o => o.kind === 'settle');
     const settledTx = new Map(); for (const st of settles) settledTx.set(st.txKey, st);
     for (const a of app) if (settledTx.has(a.key)) { a.type = 'Transfer'; a.life = 0; a.settlement = true; a.main = a.main || '代墊款回收'; }
+    // 還旅伴錢：選了 APP 那筆的話，那筆改成轉帳，不再算成消費（銀行那筆在下面排除）
+    const paySettles = ovr.filter(o => o.kind === 'paysettle');
+    const paidTx = new Set(paySettles.map(st => st.txKey));
+    for (const a of app) if (paidTx.has(a.key) && a.type === 'Expense') { a.type = 'Transfer'; a.life = 0; a.settlement = true; a.main = a.main || '還旅伴代墊'; }
     app.sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
     app.forEach((r, i) => { r.id = 'APP-' + ymd(r.date) + '-' + pad(i + 1, 4); });
 
@@ -610,10 +616,10 @@
       });
     }
     // BANK expense not recorded in APP
-    const appExp = app.filter(a => a.include === 1 && a.dup === 0 && a.type === 'Expense');
+    const appExp = app.filter(a => a.include === 1 && a.dup === 0 && a.type === 'Expense' && !a.paidBy); // 旅伴先付的不會出現在我的銀行
     const byAmt = new Map();
     for (const a of appExp) { const k = Math.round(Math.abs(a.gross ?? a.amount) * 100) / 100; if (!byAmt.has(k)) byAmt.set(k, []); byAmt.get(k).push(a); }
-    const bankExp = bank.filter(b => b.include === 1 && b.dup === 0 && b.type === 'Expense');
+    const bankExp = bank.filter(b => b.include === 1 && b.dup === 0 && b.type === 'Expense' && !paidTx.has(b.key));
     const cand = [];
     for (const b of bankExp) {
       const k = Math.round(Math.abs(b.amount) * 100) / 100;
@@ -669,6 +675,17 @@
       const sts = settles.filter(st => st.recvKey === r.key);
       receivables.push({ key: r.key, date: r.date, month: r.month, desc: r.desc || r.bill, who: r.splitWith || '', total: r.gross, share: r.share, amount: amt, paid, open: Math.round((amt - paid) * 100) / 100,
         settlements: sts, trip: r.trip || null, fx: r.fx || null, people: E.recvPeople(r.splits, r.splitWith, amt, r.fx && +r.fx.rate, sts) });
+    }
+    // ======================= PAYABLES（我欠旅伴的）=======================
+    const payables = [];
+    const addPay = (p) => {
+      const sts = paySettles.filter(st => st.payKey === p.key);
+      const paid = sts.reduce((a, st) => a + (+st.amount || 0), 0);
+      payables.push({ ...p, paid: Math.round(paid * 100) / 100, open: Math.round((p.amount - paid) * 100) / 100, settlements: sts });
+    };
+    for (const r of ledger) if (r.paidBy && r.type === 'Expense' && r.include === 1 && r.amount > 0) addPay({ key: r.key, kind: 'paid', date: r.date, desc: r.desc || r.bill, who: r.paidBy, amount: Math.round(r.amount * 100) / 100, trip: r.trip || null, fx: r.fx || null });
+    for (const t of E.tripList(cfg)) for (const [i, l] of E.tripBorrow(t).entries()) {
+      addPay({ key: 'LOAN|' + t.id + '|' + i + '|' + l.who, kind: 'loan', date: l.date || t.start, desc: `借${E.CUR_NAME[l.cur] || l.cur}現金 ${E.curSym(l.cur)}${Math.round(l.amt).toLocaleString('en-US')}`, who: l.who, amount: l.twd, trip: t.id, fx: l.cur !== 'TWD' ? { cur: l.cur, amt: l.amt, rate: l.rate } : null });
     }
 
     // ======================= CARD RECON =======================
@@ -833,7 +850,7 @@
     for (const a of app) if (a.type === 'Expense' && a.life === 1 && !a.main) issues.push({ type: '未分類明細', month: a.month, ref: a.key, text: `${a.date} ${a.bill} ${a.amount}`, sev: 1 });
     for (const b of bank) if (b.type === 'Pending' && b.dup === 0) issues.push({ type: b.date >= start ? '銀行待分類' : '歷史銀行待分類', month: ym(b.date), ref: b.key, text: `${b.date} ${b.account} ${b.amount > 0 ? '+' : ''}${b.amount} ${b.desc} ${b.cp || b.note || ''}`, sev: b.date >= start ? 3 : 0 });
 
-    return { app, bank, ledger, card, recon, receivables, einv, einvMissing, cardMonths: [...cardMonths].sort(), issues };
+    return { app, bank, ledger, card, recon, receivables, payables, einv, einvMissing, cardMonths: [...cardMonths].sort(), issues };
   };
 
   // ------------------------------------------------------------ stats
@@ -891,9 +908,11 @@
     const withdrawn = res.bank.filter(b => ym(b.date) === m && b.dup === 0 && b.bankType === 'CashWithdrawal' && b.amount < 0).reduce((a, b) => a - b.amount, 0);
     const spentRows = res.ledger.filter(r => r.month === m && r.include === 1 && normApp(r.account) === acct && (r.type === 'Expense' || r.type === 'Investment' || r.type === 'Transfer') && r.src !== 'PAYROLL');
     const spent = spentRows.reduce((a, r) => a + (r.gross ?? r.amount), 0);
-    const cashIn = res.receivables.flatMap(x => x.settlements).filter(st => String(st.txKey).startsWith('cash:') && String(st.createdAt || '').slice(0, 7) === m).reduce((a, st) => a + (+st.amount || 0), 0);
+    const cashOf = list => list.filter(st => String(st.txKey).startsWith('cash:') && String(st.createdAt || '').slice(0, 7) === m).reduce((a, st) => a + (+st.amount || 0), 0);
+    const cashIn = cashOf(res.receivables.flatMap(x => x.settlements));
+    const cashOut = cashOf((res.payables || []).flatMap(x => x.settlements)); // 用現金還旅伴
     const ready = opening != null && closing != null;
-    return { month: m, opening, closing, withdrawn, spent, cashIn, rows: spentRows.length, gap: ready ? Math.round(opening + withdrawn + cashIn - spent - closing) : null, ready };
+    return { month: m, opening, closing, withdrawn, spent, cashIn, cashOut, rows: spentRows.length, gap: ready ? Math.round(opening + withdrawn + cashIn - cashOut - spent - closing) : null, ready };
   };
   E.emergencyMonths = function (ledger, nw, m, debts) {
     const months = []; for (let k = 1; k <= 6; k++) months.push(addMonths(m, -k + 1));
@@ -1156,7 +1175,7 @@
       const cat = r.tripCat || (String(r.key).startsWith('FEE|') ? '手續費' : '其他');
       by[cat] = (by[cat] || 0) + r.amount; mine += r.amount; gross += (r.gross ?? r.amount);
       byAcct[r.account || '—'] = (byAcct[r.account || '—'] || 0) + (r.gross ?? r.amount);
-      if (r.fx) { fxAmt += +r.fx.amt || 0; if (trip.cashAccount && r.account === trip.cashAccount) cashFx += +r.fx.amt || 0; }
+      if (r.fx) { fxAmt += +r.fx.amt || 0; if (trip.cashAccount && r.account === trip.cashAccount && !r.paidBy) cashFx += +r.fx.amt || 0; }
     }
     // 退稅／退款：算進這趟旅行的收入，從花費扣掉；進外幣現金的加回現金
     const refunds = ledger.filter(r => r.include === 1 && r.type === 'Income' && r.trip === trip.id);
@@ -1166,7 +1185,57 @@
       by['退稅／退款'] = (by['退稅／退款'] || 0) - r.amount;
       if (r.fx && trip.cashAccount && r.account === trip.cashAccount) cashFx -= +r.fx.amt || 0;
     }
-    return { rows: rows.concat(refunds), mine, gross, others: gross - mine, by, byAcct, fxAmt, cashFx, refund, count: rows.length + refunds.length };
+    const borrowedFx = E.tripBorrow(trip).filter(l => l.cur === trip.cur).reduce((a, l) => a + l.amt, 0);
+    return { rows: rows.concat(refunds), mine, gross, others: gross - mine, by, byAcct, fxAmt, cashFx, refund, borrowedFx, count: rows.length + refunds.length };
+  };
+  // 旅途中跟旅伴借的現金：trip.borrow = [{who, amt（外幣）, cur?, date?, twd?}]
+  // 舊資料的 trip.loans 不讀（日本行已經手動結清過，讀進來會變成新的欠款）
+  E.tripBorrow = function (trip) {
+    if (!trip || !Array.isArray(trip.borrow)) return [];
+    const rate = +trip.rate || 0;
+    return trip.borrow.map(l => {
+      const who = E.whoName(l && l.who || ''), amt = +(l && l.amt);
+      if (!who || !(amt > 0)) return null;
+      const cur = l.cur || trip.cur || 'TWD', r = cur === 'TWD' ? 1 : +l.rate || rate;
+      return { who, amt, cur, rate: r, date: l.date || null, twd: l.twd != null && +l.twd > 0 ? Math.round(+l.twd) : Math.round(amt * r) };
+    }).filter(Boolean);
+  };
+  // 「A ¥10000；B 5,000」→ [{who:'A', amt:10000}, …]（金額是這趟的外幣）
+  E.parseBorrow = function (text, cur) {
+    const out = [], bad = [];
+    for (const part of String(text || '').split(/[；;\n]+/)) {
+      const p = part.trim(); if (!p) continue;
+      const m = p.match(/^(.*?)\s*(?:NT\$|¥|￥|₫|\$)?\s*(\d[\d,.]*)\s*(?:円|元|đ|VND|JPY)?\s*$/i);
+      const who = m && E.whoName(m[1]);
+      const amt = m ? E.fxAmount(m[2], cur) : null; // 日幣、越南盾沒有小數：1.000.000 也當一百萬
+      if (!who || !(amt > 0)) { bad.push(p); continue; }
+      out.push({ who, amt });
+    }
+    return { list: out, bad };
+  };
+  // 一趟旅行跟每個旅伴的淨額：正數＝對方要給我，負數＝我要給對方
+  E.tripNet = function (res, trip) {
+    if (!trip || !res) return [];
+    const m = new Map();
+    const g = who => { if (!m.has(who)) m.set(who, { who, owesMe: 0, iOwe: 0, recv: [], pay: [] }); return m.get(who); };
+    for (const r of res.receivables || []) {
+      if (r.trip !== trip.id) continue;
+      for (const p of r.people || []) if (p.open > 0.5) { const x = g(p.who); x.owesMe += p.open; x.recv.push({ key: r.key, date: r.date, desc: r.desc, open: p.open, fx: r.fx }); }
+    }
+    for (const p of res.payables || []) if (p.trip === trip.id && p.open > 0.5) { const x = g(p.who); x.iOwe += p.open; x.pay.push({ key: p.key, date: p.date, desc: p.desc, open: p.open, fx: p.fx, kind: p.kind }); }
+    const r2 = v => Math.round(v * 100) / 100;
+    return [...m.values()].map(x => ({ ...x, owesMe: r2(x.owesMe), iOwe: r2(x.iOwe), net: r2(x.owesMe - x.iOwe), offset: r2(Math.min(x.owesMe, x.iOwe)),
+      recv: x.recv.sort((a, b) => a.date.localeCompare(b.date)), pay: x.pay.sort((a, b) => a.date.localeCompare(b.date)) }))
+      .sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || a.who.localeCompare(b.who));
+  };
+  // 互抵：雙方都欠的部分，從最早的一筆開始沖。回傳要寫的收回（settle）和付款（paysettle）
+  E.offsetPlan = function (n) {
+    const amount = n ? Math.min(n.owesMe, n.iOwe) : 0;
+    const take = (items, total) => { const out = []; let left = total;
+      for (const i of items) { if (left < 0.005) break; const a = Math.round(Math.min(i.open, left) * 100) / 100; if (a > 0) { out.push({ key: i.key, amount: a }); left -= a; } }
+      return out; };
+    if (!(amount > 0.5)) return { amount: 0, settles: [], pays: [] };
+    return { amount: Math.round(amount * 100) / 100, settles: take(n.recv, amount), pays: take(n.pay, amount) };
   };
   // ------------------------------------------------------------ 代墊對象（每人要收多少）
   E.whoName = s => txt(s).replace(/^(旅伴|代墊|朋友)\s*[：:]\s*/, '').replace(/\s+/g, ' ').trim();

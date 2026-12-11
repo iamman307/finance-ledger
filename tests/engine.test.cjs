@@ -348,3 +348,51 @@ console.log('vnd ok');
   assert.deepStrictEqual(P('A 1.500；B', 2000, null), [['A', 2], ['B', 1998]]); // 沒有外幣記號的點照舊是小數
 }
 console.log('vnd thousand-dots ok');
+{
+  // 旅伴互相代墊：我先付的（應收）、旅伴先付的（應付）、跟旅伴借的現金，算出每個人的淨額
+  const trip = { id: 'tv', name: '測試旅行', start: '2031-05-13', end: '2031-05-18', cur: 'VND', rate: 0.00125, cashAccount: '越南盾現金', on: true,
+    borrow: [{ who: '小美', amt: 800000 }] };
+  const man = [
+    { id: 'n1', date: '2031-05-13', amount: 4000, myShare: 1000, splits: [{ who: '小美', amt: 1000 }, { who: '阿哲', amt: 1000 }, { who: '阿哲女友', amt: 1000 }], desc: '機場接送', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '交通', account: '現金' },
+    { id: 'n2', date: '2031-05-14', amount: 500, paidBy: '旅伴：阿哲', paidTotal: 2000, desc: '晚餐', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付', fx: { cur: 'VND', amt: 400000, rate: 0.00125 } },
+    { id: 'n3', date: '2031-05-15', amount: 300, paidBy: '小美', desc: '咖啡', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付' },
+  ];
+  const cfgT = { ...config, trips: [trip] };
+  const r1 = E.compute({ files: [], config: cfgT, ovr: [], manual: man });
+  assert.strictEqual(r1.ledger.find(r => r.key === 'M|n2').amount, 500, '旅伴先付：我的消費是我那份');
+  assert.strictEqual(r1.ledger.find(r => r.key === 'M|n2').gross, 500, '旅伴先付：不算我幫別人付');
+  assert.ok(!r1.receivables.some(r => r.key === 'M|n2'), '旅伴先付不會變成應收');
+  assert.deepStrictEqual(r1.payables.map(p => [p.who, p.amount, p.open, p.kind]), [['阿哲', 500, 500, 'paid'], ['小美', 300, 300, 'paid'], ['小美', 1000, 1000, 'loan']]);
+  const sm = E.tripSummary(r1.ledger, trip);
+  assert.strictEqual(sm.mine, 1800); assert.strictEqual(sm.others, 3000); assert.strictEqual(sm.borrowedFx, 800000);
+  const net = Object.fromEntries(E.tripNet(r1, trip).map(n => [n.who, [n.owesMe, n.iOwe, n.net]]));
+  assert.deepStrictEqual(net, { 小美: [1000, 1300, -300], 阿哲: [1000, 500, 500], 阿哲女友: [1000, 0, 1000] });
+  // 互抵：小美欠我 1000、我欠小美 1300 → 互抵 1000，剩我欠 300
+  const nm = E.tripNet(r1, trip).find(n => n.who === '小美');
+  const plan = E.offsetPlan(nm);
+  assert.strictEqual(plan.amount, 1000);
+  assert.deepStrictEqual(plan.settles, [{ key: 'M|n1', amount: 1000 }]);
+  assert.deepStrictEqual(plan.pays, [{ key: 'LOAN|tv|0|小美', amount: 1000 }]); // 從最早的一筆開始沖（借款記在出發日）
+  const tx = 'offset:tv:1';
+  const ovr = [...plan.settles.map(x => ({ kind: 'settle', recvKey: x.key, who: '小美', txKey: tx, amount: x.amount })), ...plan.pays.map(x => ({ kind: 'paysettle', payKey: x.key, who: '小美', txKey: tx, amount: x.amount }))];
+  const r2 = E.compute({ files: [], config: cfgT, ovr, manual: man });
+  const n2 = E.tripNet(r2, trip).find(n => n.who === '小美');
+  assert.deepStrictEqual([n2.owesMe, n2.iOwe, n2.net], [0, 300, -300]);
+  assert.strictEqual(E.offsetPlan(n2).amount, 0, '只剩單向就不用互抵');
+  assert.strictEqual(E.tripNet(r2, trip).find(n => n.who === '阿哲').net, 500, '其他人不受影響');
+  // 用現金還小美 300：錢包檢查要算成現金流出
+  const r3 = E.compute({ files: [], config: cfgT, manual: man, ovr: [...ovr, { kind: 'paysettle', payKey: 'M|n3', who: '小美', txKey: 'cash:x', amount: 300, createdAt: '2031-05-20T10:00:00Z' }] });
+  assert.ok(!E.tripNet(r3, trip).some(n => n.who === '小美'), '結清後就不列');
+  assert.strictEqual(E.cashCheck(r3, {}, '2031-05').cashOut, 300);
+  // 還錢那筆有記在帳上（例如 APP 記了「還小美」）：選它當付款紀錄後，那筆不再算成消費
+  const back = { id: 'n4', date: '2031-05-20', amount: 300, desc: '還小美', txType: 'Expense', main: '其他', account: '現金' };
+  const r4 = E.compute({ files: [], config: cfgT, manual: [...man, back], ovr: [...ovr, { kind: 'paysettle', payKey: 'M|n3', who: '小美', txKey: 'M|n4', amount: 300 }] });
+  assert.strictEqual(r4.app.find(a => a.key === 'M|n4').type, 'Transfer');
+  assert.strictEqual(r4.payables.find(p => p.key === 'M|n3').open, 0);
+  // 借款輸入
+  assert.deepStrictEqual(E.parseBorrow('小美 ₫800.000；阿哲 1,000,000\n阿哲女友 500000', 'VND').list, [{ who: '小美', amt: 800000 }, { who: '阿哲', amt: 1000000 }, { who: '阿哲女友', amt: 500000 }]);
+  assert.deepStrictEqual(E.parseBorrow('小美；阿哲 ¥3000', 'JPY'), { list: [{ who: '阿哲', amt: 3000 }], bad: ['小美'] });
+  assert.deepStrictEqual(E.tripBorrow({ ...trip, borrow: [{ who: 'X', amt: 1000, twd: 2 }, { who: '', amt: 5 }] }).map(l => [l.who, l.twd]), [['X', 2]]);
+  assert.deepStrictEqual(E.tripBorrow({ ...trip, borrow: undefined, loans: [{ who: 'X', amt: 1 }] }), [], '舊的 loans 欄位不讀');
+}
+console.log('trip net settle ok');
