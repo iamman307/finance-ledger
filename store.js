@@ -26,6 +26,49 @@
   const cachePut = (k, v) => { try { localStorage.setItem('fin.c.' + k, JSON.stringify(v)); } catch (e) { /* quota: ignore, cache is optional */ } };
   const rawFileOf = id => { const seg = String(id).split('.')[1] || 'misc'; return 'raw/' + (/^\d{4}-\d{2}$/.test(seg) ? seg : seg === '-' ? 'invest' : 'misc') + '.json'; };
 
+  // ---------------------------------------------------------------- 收據照片佇列（這台裝置）
+  // 放 IndexedDB：容量比 localStorage（約 5 MB，大概 4～5 張照片）大很多，離線連拍不會掉照片。
+  // 瀏覽器沒有 IndexedDB 或打不開時，退回舊的 localStorage 'fin.photoq'。
+  // 舊版留在 localStorage 的照片第一次用到時搬進 IndexedDB，全部搬完才刪 localStorage 的那份。
+  const PQ_DB = 'finance-ledger', PQ_STORE = 'photoq', PQ_LS = 'fin.photoq';
+  const lsQueue = () => { try { return JSON.parse(localStorage.getItem(PQ_LS) || '{}'); } catch (e) { return {}; } };
+  const lsSave = q => { try { if (Object.keys(q).length) localStorage.setItem(PQ_LS, JSON.stringify(q)); else localStorage.removeItem(PQ_LS); return true; } catch (e) { return false; } };
+  function makePhotoQueue(idb) {
+    let dbp = null;
+    const open = () => dbp ||= new Promise((ok, no) => {
+      if (!idb) { no(new Error('no indexedDB')); return; }
+      let r; try { r = idb.open(PQ_DB, 1); } catch (e) { no(e); return; }
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(PQ_STORE)) r.result.createObjectStore(PQ_STORE); };
+      r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('indexedDB blocked'));
+    }).then(async db => {
+      db.onversionchange = () => db.close(); db.onclose = () => { dbp = null; }; // 連線被瀏覽器關掉時，下次重新開
+      const old = lsQueue(), keys = Object.keys(old);
+      if (keys.length) {
+        await tx(db, 'readwrite', st => { for (const k of keys) st.put(old[k], k); });
+        const left = lsQueue(); for (const k of keys) if (left[k] === old[k]) delete left[k]; lsSave(left);
+      }
+      return db;
+    });
+    function tx(db, mode, fn) {
+      return new Promise((ok, no) => {
+        const t = db.transaction(PQ_STORE, mode); const out = fn(t.objectStore(PQ_STORE));
+        t.oncomplete = () => ok(out && 'result' in out ? out.result : undefined); t.onerror = () => no(t.error); t.onabort = () => no(t.error || new Error('aborted'));
+      });
+    }
+    const viaDb = (fn, fallback) => open().then(fn, () => fallback());
+    return {
+      all() {
+        return viaDb(db => new Promise((ok, no) => {
+          const t = db.transaction(PQ_STORE, 'readonly'), st = t.objectStore(PQ_STORE), k = st.getAllKeys(), v = st.getAll();
+          t.oncomplete = () => ok(Object.fromEntries(k.result.map((key, i) => [key, v.result[i]]))); t.onerror = () => no(t.error);
+        }), lsQueue);
+      },
+      get(path) { return viaDb(db => tx(db, 'readonly', st => st.get(path)), () => lsQueue()[path]); },
+      put(path, b64) { return viaDb(db => tx(db, 'readwrite', st => { st.put(b64, path); }).then(() => true, () => false), () => { const q = lsQueue(); q[path] = b64; return lsSave(q); }); },
+      del(path) { return viaDb(db => tx(db, 'readwrite', st => { st.delete(path); }), () => { const q = lsQueue(); if (path in q) { delete q[path]; lsSave(q); } }); },
+    };
+  }
+
   class StoreError extends Error { constructor(code, message) { super(message); this.code = code; } }
 
   class GitStore {
@@ -233,36 +276,38 @@
       return this.flushing;
     }
     // ---------------------------------------------------------------- receipt photos (binary files)
-    // Photos queue on this device first (localStorage 'fin.photoq'), so taking a picture never waits on the network.
-    photoQueue() { try { return JSON.parse(localStorage.getItem('fin.photoq') || '{}'); } catch (e) { return {}; } }
-    savePhotoQueue(q) { try { if (Object.keys(q).length) localStorage.setItem('fin.photoq', JSON.stringify(q)); else localStorage.removeItem('fin.photoq'); return true; } catch (e) { return false; } }
-    queuePhoto(path, b64) {
+    // Photos queue on this device first (IndexedDB, see makePhotoQueue), so taking a picture never waits on the network.
+    get photoq() { return this._pq ||= makePhotoQueue(typeof indexedDB !== 'undefined' ? indexedDB : null); }
+    // 回傳 true＝已存在這台裝置（關掉 App 也不會掉）；false＝只在記憶體裡，要保持開著直到上傳完
+    async queuePhoto(path, b64) {
       (this.memPhotos ||= {})[path] = b64;
-      const q = this.photoQueue(); q[path] = b64;
-      const kept = this.savePhotoQueue(q);
+      if (!this.askedPersist && typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) { this.askedPersist = true; navigator.storage.persist().catch(() => {}); }
+      let kept = false; try { kept = await this.photoq.put(path, b64); } catch (e) { kept = false; }
       this.flushPhotos().catch(() => {});
       return kept;
     }
     async flushPhotos() {
       if (this.photoFlushing) return this.photoFlushing;
       this.photoFlushing = (async () => {
-        const q = { ...(this.memPhotos || {}), ...this.photoQueue() };
+        let saved = {}; try { saved = await this.photoq.all(); } catch (e) {}
+        const q = { ...(this.memPhotos || {}), ...saved };
         for (const [path, b64] of Object.entries(q)) {
           try {
             const exists = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
             if (!exists) await this.api(`/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `收據照片 ${path.split('/').pop()}`, content: b64, branch: this.branch }) });
-            const left = this.photoQueue(); delete left[path]; this.savePhotoQueue(left);
+            await this.photoq.del(path).catch(() => {});
             if (this.memPhotos) delete this.memPhotos[path];
           } catch (e) { break; }
         }
       })();
       try { await this.photoFlushing; } finally { this.photoFlushing = null; }
     }
-    pendingPhotos() { return Object.keys({ ...(this.memPhotos || {}), ...this.photoQueue() }).length; }
+    async pendingPhotos() { let saved = {}; try { saved = await this.photoq.all(); } catch (e) {} return Object.keys({ ...(this.memPhotos || {}), ...saved }).length; }
     async photoUrl(path) {
       this.photoUrls ||= new Map();
       if (this.photoUrls.has(path)) return this.photoUrls.get(path);
-      const local = (this.memPhotos || {})[path] || this.photoQueue()[path];
+      let local = (this.memPhotos || {})[path];
+      if (!local) { try { local = await this.photoq.get(path); } catch (e) {} }
       let url;
       if (local) url = 'data:image/jpeg;base64,' + local;
       else {
@@ -274,7 +319,7 @@
       return url;
     }
     async deletePhoto(path) {
-      const q = this.photoQueue(); if (q[path]) { delete q[path]; this.savePhotoQueue(q); }
+      await this.photoq.del(path).catch(() => {});
       if (this.memPhotos) delete this.memPhotos[path];
       const meta = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
       if (meta && meta.sha) await this.api(`/contents/${path}`, { method: 'DELETE', body: JSON.stringify({ message: `刪除照片 ${path.split('/').pop()}`, sha: meta.sha, branch: this.branch }) });

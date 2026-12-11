@@ -1,7 +1,38 @@
 // GitStore：大檔案讀取與「不完整資料不覆蓋」保險。用假的 fetch / localStorage 跑。
 const assert = require('assert');
 const mem = new Map();
-globalThis.localStorage = { getItem: k => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k), key: i => [...mem.keys()][i], get length() { return mem.size; } };
+let LS_QUOTA = Infinity; // 模擬手機瀏覽器 localStorage 約 5 MB 的上限
+const lsUsed = () => [...mem].reduce((a, [k, v]) => a + k.length + v.length, 0);
+globalThis.localStorage = { getItem: k => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { const prev = mem.get(k); mem.set(k, String(v)); if (lsUsed() > LS_QUOTA) { if (prev == null) mem.delete(k); else mem.set(k, prev); throw new Error('QuotaExceededError'); } }, removeItem: k => mem.delete(k), key: i => [...mem.keys()][i], get length() { return mem.size; } };
+
+// 最小的 IndexedDB 替身：只實作照片佇列用到的部分（open / objectStore put get delete getAll getAllKeys）
+function fakeIndexedDB() {
+  const dbs = new Map();
+  const later = f => setTimeout(f, 0);
+  return {
+    dbs,
+    open(name) {
+      const r = {};
+      later(() => {
+        const fresh = !dbs.has(name); if (fresh) dbs.set(name, new Map());
+        const stores = dbs.get(name);
+        const db = {
+          objectStoreNames: { contains: n => stores.has(n) },
+          createObjectStore(n) { stores.set(n, new Map()); },
+          transaction(n) {
+            const data = stores.get(n), t = {}, ops = [];
+            const req = f => { const q = {}; ops.push(() => { q.result = f(); }); return q; };
+            t.objectStore = () => ({ put: (v, k) => req(() => (data.set(k, v), k)), get: k => req(() => data.get(k)), delete: k => req(() => { data.delete(k); }), getAll: () => req(() => [...data.keys()].sort().map(k => data.get(k))), getAllKeys: () => req(() => [...data.keys()].sort()) });
+            later(() => { ops.forEach(f => f()); t.oncomplete && t.oncomplete(); });
+            return t;
+          },
+        };
+        r.result = db; if (fresh && r.onupgradeneeded) r.onupgradeneeded(); r.onsuccess && r.onsuccess();
+      });
+      return r;
+    },
+  };
+}
 require('../store.js');
 const b64 = s => Buffer.from(s, 'utf8').toString('base64');
 const STATE = JSON.stringify({ config: { main: { budgets: [] } }, ovr: {}, manual: { m1: { date: '2026-11-01', amount: 100, desc: '午餐' } }, nw: {} });
@@ -56,6 +87,44 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
     const p = s.doc('config/main').set({ budgets: [] }); await flushNow(s); await p;
     assert.strictEqual(puts.length, 1);
+  }
+  { // 收據照片：離線連拍 12 張（每張約 0.9 MB），全部存在 IndexedDB，重開 App 還在，連上網路後全部上傳
+    mem.clear(); LS_QUOTA = 5e6; globalThis.indexedDB = fakeIndexedDB();
+    const photo = i => String(i).padStart(2, '0') + 'x'.repeat(900000);
+    let online = false; const puts = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!online) throw new TypeError('Failed to fetch');
+      const p = url.replace('https://api.github.com/repos/o/r', '').split('?')[0];
+      if ((opts.method || 'GET') === 'PUT') { puts.push(p); return { ok: true, status: 201, json: async () => ({ content: { sha: 'x' } }) }; }
+      return { ok: false, status: 404, statusText: '404', json: async () => ({}) };
+    };
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' });
+    for (let i = 0; i < 12; i++) assert.strictEqual(await s.queuePhoto(`photos/2031-05/p${i}.jpg`, photo(i)), true, `第 ${i + 1} 張要存得下`);
+    await s.flushPhotos();
+    assert.strictEqual(mem.get('fin.photoq'), undefined, '照片不再放 localStorage');
+    const s2 = new GitStore({ owner: 'o', repo: 'r', token: 't' }); // 模擬關掉 App 再打開
+    assert.strictEqual(await s2.pendingPhotos(), 12);
+    assert.ok((await s2.photoUrl('photos/2031-05/p3.jpg')).startsWith('data:image/jpeg;base64,03'), '離線也看得到照片');
+    online = true; await s2.flushPhotos();
+    assert.strictEqual(puts.length, 12); assert.strictEqual(await s2.pendingPhotos(), 0);
+  }
+  { // 舊版留在 localStorage 的照片：搬進 IndexedDB，搬完刪掉 localStorage 那份，之後照常上傳
+    mem.clear(); LS_QUOTA = Infinity; globalThis.indexedDB = fakeIndexedDB();
+    mem.set('fin.photoq', JSON.stringify({ 'photos/2031-05/a.jpg': 'AAA', 'photos/2031-05/b.jpg': 'BBB' }));
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' });
+    assert.strictEqual(await s.pendingPhotos(), 2);
+    assert.strictEqual(mem.get('fin.photoq'), undefined);
+    assert.strictEqual(await s.photoq.get('photos/2031-05/b.jpg'), 'BBB');
+  }
+  { // 沒有 IndexedDB 的瀏覽器：退回 localStorage，存不下時 queuePhoto 回 false（App 會提醒保持開著）
+    mem.clear(); LS_QUOTA = 5e6; delete globalThis.indexedDB;
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' });
+    const kept = []; for (let i = 0; i < 7; i++) kept.push(await s.queuePhoto(`photos/2031-05/q${i}.jpg`, 'y'.repeat(900000)));
+    assert.deepStrictEqual(kept, [true, true, true, true, true, false, false]);
+    assert.strictEqual(await s.pendingPhotos(), 7, '存不下的照片還留在記憶體裡等上傳');
+    LS_QUOTA = Infinity;
   }
   console.log('store tests passed');
 })().catch(e => { console.error(e); process.exit(1); });
