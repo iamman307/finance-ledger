@@ -335,3 +335,16 @@ console.log('trips ok');
   assert.ok(E.FX_MARK.test('₫450000') && E.FX_MARK.test('450000đ') && !E.FX_MARK.test('450000'));
 }
 console.log('vnd ok');
+{
+  assert.strictEqual(E.thousandDots('450.000'), '450000'); assert.strictEqual(E.thousandDots('1.250.000'), '1250000');
+  assert.strictEqual(E.thousandDots('45.5'), '45.5'); assert.strictEqual(E.thousandDots('450.000+120.000'), '450000+120000');
+  assert.strictEqual(E.fxAmount('450.000', 'VND'), 450000); assert.strictEqual(E.fxAmount('₫1.250.000', 'VND'), 1250000);
+  assert.strictEqual(E.fxAmount('450.000đ'), 450000); assert.strictEqual(E.fxAmount('vnd 450000'), 450000);
+  assert.strictEqual(E.fxAmount('12.5', 'USD'), 12.5); assert.strictEqual(E.fxAmount('1.500', 'JPY'), 1500);
+  const P = (t, a, r) => E.parseWho(t, a, r).map(x => [x.who, x.amt]);
+  assert.deepStrictEqual(P('A 400.000đ；B', 1000, 0.00125), [['A', 500], ['B', 500]]);
+  assert.deepStrictEqual(P('A ₫400.000；B ₫400.000', 1000, 0.00125), [['A', 500], ['B', 500]]);
+  assert.deepStrictEqual(P('A vnd 400000；B', 1000, 0.00125), [['A', 500], ['B', 500]]);
+  assert.deepStrictEqual(P('A 1.500；B', 2000, null), [['A', 2], ['B', 1998]]); // 沒有外幣記號的點照舊是小數
+}
+console.log('vnd thousand-dots ok');
