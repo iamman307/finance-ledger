@@ -1124,6 +1124,11 @@
   E.isFormula = v => /[+\-*/×÷()（）＋－]/.test(txt(v).replace(/^-/, ''));
 
   // ------------------------------------------------------------ 旅行：外幣記帳的彙總
+  // 幣別符號；外幣金額可以用這些記號標示（越南盾常寫 ₫、đ 或 VND）
+  E.CUR_SYM = { JPY: '¥', USD: 'US$', KRW: '₩', EUR: '€', VND: '₫' };
+  E.curSym = c => E.CUR_SYM[c] || c || '';
+  E.FX_MARK = /[¥￥円₫đ]|VND/;
+  E.FX_MARK_G = /[¥￥円₫đ]|VND/g;
   E.TRIP_CATS = ['餐飲', '交通', '住宿', '購物', '藥妝', '門票娛樂', '其他'];
   E.tripActive = (trip, date) => !!(trip && trip.on && date && date >= trip.start && date <= trip.end);
   // 多趟旅行：config.main.trips（舊資料只有 config.main.trip 也能讀）
@@ -1172,10 +1177,10 @@
     parts.push(cur);
     const out = parts.map(x => x.replace(/[（(][^)）]*[)）]?/g, '').trim()).filter(x => x && !/^已(收回|結清)$/.test(x)).map(p => {
       if (/\d\s*人/.test(p)) return { who: p, amt: null };
-      const m = p.match(/^(.*?)\s*(?:NT\$)?\s*(¥|￥|円)?\s*(\d[\d,]*(?:\.\d+)?)\s*(¥|￥|円|元)?/);
+      const m = p.match(/^(.*?)\s*(?:NT\$)?\s*(¥|￥|円|₫|VND)?\s*(\d[\d,]*(?:\.\d+)?)\s*(¥|￥|円|₫|đ|VND|元)?/);
       if (!m) return { who: p, amt: null };
       let v = +m[3].replace(/,/g, '');
-      if ((m[2] || /[¥￥円]/.test(m[4] || '')) && rate) v = v * rate;
+      if ((m[2] || E.FX_MARK.test(m[4] || '')) && rate) v = v * rate;
       return { who: m[1].trim() || '（未指名）', amt: Math.round(v) };
     });
     return E.fillWho(out, amount);

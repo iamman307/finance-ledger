@@ -325,3 +325,13 @@ console.log('monthConfig ok');
   assert.strictEqual(E.tripOnHome(a, '2030-03-10', 0), false); assert.strictEqual(E.tripOnHome(a, '2030-03-10', 100), true); assert.strictEqual(E.tripOnHome(b, '2030-03-10', 0), true);
 }
 console.log('trips ok');
+{
+  const P = (t, a, r) => E.parseWho(t, a, r).map(x => [x.who, x.amt]);
+  assert.deepStrictEqual(P('A ₫400000；B ₫400000', 1000, 0.00125), [['A', 500], ['B', 500]]);
+  assert.deepStrictEqual(P('A 400000đ；B', 1000, 0.00125), [['A', 500], ['B', 500]]);
+  assert.deepStrictEqual(P('A VND 400000；B 200', 700, 0.00125), [['A', 500], ['B', 200]]);
+  assert.deepStrictEqual(P('A ¥1000；B 300', 500, 0.2), [['A', 200], ['B', 300]]);
+  assert.strictEqual(E.curSym('VND'), '₫'); assert.strictEqual(E.curSym('JPY'), '¥'); assert.strictEqual(E.curSym('THB'), 'THB');
+  assert.ok(E.FX_MARK.test('₫450000') && E.FX_MARK.test('450000đ') && !E.FX_MARK.test('450000'));
+}
+console.log('vnd ok');
