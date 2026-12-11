@@ -382,6 +382,34 @@
     return { kind: 'einvoice', file: (month || 'unknown') + '_載具發票.csv', source: fileName, month, months, from: invoices[0] ? invoices[0].date : null, to: invoices.length ? invoices[invoices.length - 1].date : null, rows: invoices, problems };
   };
 
+  // ------------------------------------------------------------ 匯入防呆：解析結果看起來壞掉時不寫入
+  // 有效筆數：APP 要有日期和金額；其他種類的 parser 只會放進讀得懂的列。投資快照看持股＋外部資產。
+  E.importCount = function (doc) {
+    if (!doc) return { ok: 0, bad: 0 };
+    if (Array.isArray(doc.rows)) {
+      if (doc.kind !== 'app') return { ok: doc.rows.length, bad: 0 };
+      const ok = doc.rows.filter(r => r && r.date && r.amount != null).length;
+      return { ok, bad: doc.rows.length - ok };
+    }
+    if (Array.isArray(doc.holdings)) return { ok: doc.holdings.length + (doc.external || []).length, bad: 0 };
+    return { ok: 0, bad: 0 };
+  };
+  // doc：這次解析出來的；old：帳簿裡同一個檔案（沒有就 null）。
+  // block＝一定不寫（解析失敗）；confirm＝筆數比上次少很多，要使用者確認才寫。
+  E.IMPORT_DROP = 0.5;
+  E.importCheck = function (doc, old) {
+    const reasons = [];
+    const now = E.importCount(doc), before = old ? E.importCount(old) : null;
+    for (const p of (doc && doc.problems) || []) reasons.push(p);
+    if (!now.ok) reasons.push(before && before.ok ? `解析到 0 筆（帳簿裡原本有 ${before.ok} 筆）` : '解析到 0 筆');
+    else if (doc.kind === 'app' && now.bad > now.ok) reasons.push(`有 ${now.bad} 列讀不到日期或金額（讀得到的只有 ${now.ok} 列），欄位格式可能變了`);
+    if (reasons.length) return { block: true, confirm: false, reasons: [...new Set(reasons)], n: now.ok, was: before ? before.ok : null };
+    if (before && before.ok >= 10 && now.ok < before.ok * E.IMPORT_DROP) {
+      return { block: false, confirm: true, reasons: [`只解析到 ${now.ok} 筆，帳簿裡原本有 ${before.ok} 筆，少了一半以上`], n: now.ok, was: before.ok };
+    }
+    return { block: false, confirm: false, reasons: [], n: now.ok, was: before ? before.ok : null };
+  };
+
   // ------------------------------------------------------------ config from V2 tables
   E.configFromV2 = function (t) {
     const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== ''));
@@ -1236,6 +1264,31 @@
       return out; };
     if (!(amount > 0.5)) return { amount: 0, settles: [], pays: [] };
     return { amount: Math.round(amount * 100) / 100, settles: take(n.recv, amount), pays: take(n.pay, amount) };
+  };
+  // ------------------------------------------------------------ 旅行預算（台幣，只算我負擔的部分，退稅已扣掉）
+  // trip.budget：整趟上限；trip.budgetBy：{ 餐飲: 15000, … } 各類別上限（可只設幾個）。
+  // 出發前買的（機票、住宿）也算進預算；旅行中依剩下的天數算「每天還能花」。
+  E.tripBudget = function (trip, sm, today) {
+    const budget = +(trip && trip.budget) || 0;
+    const by = trip && trip.budgetBy && typeof trip.budgetBy === 'object' ? trip.budgetBy : {};
+    const catKeys = Object.keys(by).filter(k => +by[k] > 0);
+    if (!trip || (!budget && !catKeys.length)) return null;
+    sm = sm || { rows: [], mine: 0, by: {} };
+    const pre = sm.rows.filter(r => r.date < trip.start).reduce((a, r) => a + (r.type === 'Income' ? -r.amount : r.amount), 0);
+    const spent = sm.mine, days = E.tripDays(trip) || 1;
+    const phase = !today || today < trip.start ? 'before' : today > trip.end ? 'after' : 'during';
+    const daysLeft = phase === 'during' ? Math.round((Date.parse(trip.end) - Date.parse(today)) / 864e5) + 1 : phase === 'before' ? days : 0;
+    const left = budget ? budget - spent : null;
+    // 照進度：出發前花的照算，旅行中的部分平均分到每一天；到今天（含）應該花掉多少
+    const elapsed = phase === 'during' ? days - daysLeft + 1 : phase === 'after' ? days : 0;
+    const paceSpent = budget ? Math.max(pre, 0) + Math.max(0, budget - Math.max(pre, 0)) * elapsed / days : null;
+    const cats = catKeys.map(k => { const cap = +by[k], used = sm.by[k] || 0; return { cat: k, budget: cap, spent: used, left: cap - used, ratio: used / cap }; })
+      .sort((a, b) => b.ratio - a.ratio);
+    return {
+      budget: budget || null, spent, left, ratio: budget ? spent / budget : null, over: budget ? spent > budget : false,
+      pre, phase, days, daysLeft, elapsed, perDay: budget && phase !== 'after' && daysLeft ? Math.max(0, left) / daysLeft : null,
+      paceSpent, ahead: budget && phase === 'during' ? spent - paceSpent : null, cats,
+    };
   };
   // ------------------------------------------------------------ 代墊對象（每人要收多少）
   E.whoName = s => txt(s).replace(/^(旅伴|代墊|朋友)\s*[：:]\s*/, '').replace(/\s+/g, ' ').trim();
