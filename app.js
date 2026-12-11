@@ -348,9 +348,9 @@ function sheetTrip(id) {
       <div class="fields2"><div class="field"><label for="t-start">出發</label><input id="t-start" name="start" type="date" value="${esc(t.start)}"></div><div class="field"><label for="t-end">回國</label><input id="t-end" name="end" type="date" value="${esc(t.end)}"></div></div>
       <div class="fields2"><div class="field"><label for="t-rate">匯率（1 外幣＝幾台幣）</label><input id="t-rate" name="rate" inputmode="decimal" value="${t.rate}"></div><div class="field"><label for="t-cash">外幣現金帳戶</label><input id="t-cash" name="cashAccount" value="${esc(t.cashAccount || '')}"></div></div>
       <div class="field"><label for="t-cashstart">帶出門的外幣現金（可留空）</label><input id="t-cashstart" name="cashStart" inputmode="numeric" value="${t.cashStart ?? ''}" placeholder="例如 100000，卡片會顯示還剩多少"></div>
-      <div class="field"><label for="t-borrow">跟旅伴借的外幣現金（可留空）</label><input id="t-borrow" name="borrow" value="${esc(E.tripBorrow(t).filter(l => l.cur === t.cur).map(l => `${l.who} ${fmt(l.amt)}`).join('；'))}" placeholder="例如：小美 800000；阿哲 500000" autocomplete="off"><div class="sub">金額用這趟的幣別。會加進外幣現金餘額，也會算成你欠對方的錢，回國後在「跟旅伴結算」一起算。</div></div>
       <div class="field"><label for="t-budget">這趟預算（台幣，只算我負擔的，可留空）</label><input id="t-budget" name="budget" inputmode="numeric" value="${t.budget ?? ''}" placeholder="例如 120000，含出發前買的機票、住宿"></div>
       <details ${Object.values(t.budgetBy || {}).some(v => +v > 0) ? 'open' : ''}><summary>各類別預算（可只填幾個）</summary><div class="fields2" style="padding-top:6px">${E.TRIP_CATS.map(c => `<div class="field"><label for="t-bb-${esc(c)}">${esc(c)}</label><input id="t-bb-${esc(c)}" name="bb:${esc(c)}" inputmode="numeric" value="${(t.budgetBy || {})[c] ?? ''}"></div>`).join('')}</div></details>
+      <div class="field"><label for="t-borrow">跟旅伴借的外幣現金（可留空）</label><input id="t-borrow" name="borrow" value="${esc(E.tripBorrow(t).filter(l => l.cur === t.cur).map(l => `${l.who} ${fmt(l.amt)}`).join('；'))}" placeholder="例如：小美 800000；阿哲 500000" autocomplete="off"><div class="sub">金額用這趟的幣別。會加進外幣現金餘額，也會算成你欠對方的錢，回國後在「跟旅伴結算」一起算。</div></div>
       <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" name="on" ${t.on ? 'checked' : ''}> 啟用（出發到回國期間自動切換）</label>
       <p class="sub" style="margin:0">改匯率只影響之後記的；已記的保留當時的匯率。刷卡的最後以信用卡帳單的台幣為準。</p>
     </form>
@@ -389,7 +389,7 @@ async function saveTrip() {
   const borrow = [...keepOther, ...bw.list.map(l => { const o = oldBorrow.find(x => x && E.whoName(x.who) === l.who && +x.amt === l.amt); return o ? { ...o } : { ...l, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate }; })]; // 匯率記下來，之後改匯率不影響欠多少
   const num = v => { const n = E.calcAmount(String(v || '')); return n > 0 ? Math.round(n) : null; };
   const budgetBy = {}; for (const [k, v] of Object.entries(f)) if (k.startsWith('bb:') && num(v)) budgetBy[k.slice(3)] = num(v);
-  const trip = { ...old, id: nid, name: (f.name || '').trim() || '旅行', start: f.start, end: f.end, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate, cashAccount: (f.cashAccount || '').trim() || null, cashStart: +String(f.cashStart || '').replace(/,/g, '') || null, borrow: borrow.length ? borrow : null, budget: num(f.budget), budgetBy: Object.keys(budgetBy).length ? budgetBy : null, on: !!f.on };
+  const trip = { ...old, id: nid, name: (f.name || '').trim() || '旅行', start: f.start, end: f.end, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate, cashAccount: (f.cashAccount || '').trim() || null, cashStart: +String(f.cashStart || '').replace(/,/g, '') || null, budget: num(f.budget), budgetBy: Object.keys(budgetBy).length ? budgetBy : null, borrow: borrow.length ? borrow : null, on: !!f.on };
   await saveTrips([...others, trip].sort((a, b) => a.start.localeCompare(b.start)), old.id ? '旅行設定已儲存' : `已新增「${trip.name}」`);
 }
 function sheetTripRows(id) {
@@ -1014,7 +1014,7 @@ function sheetEditRow(key) {
       ${isManual ? manualPhotoBlock(manualById(r.manualId)) : ''}
       ${isManual && r.type === 'Expense' ? itemsEditor(manualById(r.manualId), r) : ''}
       ${E.tripList(S.config).length && ['APP', 'MANUAL'].includes(r.src) && r.type === 'Expense' ? `<div class="fields2"><div class="field"><label for="f-trip">算進旅行</label><select id="f-trip" name="trip">${opt([['', '（不算）'], ...E.tripList(S.config).slice().reverse().map(x => [x.id, `✈️ ${x.name || '旅行'}（${x.start.slice(0, 7).replace('-', '/')}）`])], r.trip || '')}</select></div><div class="field"><label for="f-tcat">旅行類別</label><select id="f-tcat" name="tripCat">${opt([['', '—'], ...E.TRIP_CATS.map(c => [c, c])], r.tripCat || '')}</select></div></div>` : ''}
-      ${isManual && (r.type === 'Expense' || r.paidBy) ? `<div class="field"><label for="f-paidby">誰先付的</label><input id="f-paidby" name="paidBy" list="wholist" value="${esc(r.paidBy || '')}" placeholder="我自己付的就留空" autocomplete="off"><div class="sub">填旅伴名字＝對方先付的：金額只填你那份，算成你欠對方（下面的代墊對象就不用填）。</div></div>` : ''}
+      ${isManual && (r.paidBy || (r.type === 'Expense' && r.trip)) ? `<div class="field"><label for="f-paidby">誰先付的</label><input id="f-paidby" name="paidBy" list="wholist" value="${esc(r.paidBy || '')}" placeholder="我自己付的就留空" autocomplete="off"><div class="sub">填旅伴名字＝對方先付的：金額只填你那份，算成你欠對方（下面的代墊對象就不用填）。</div></div>` : ''}
       <div class="fields2"><div class="field"><label for="f-type">交易類型</label><select id="f-type" name="txType" ${r.src === 'BANK' ? 'disabled' : ''}>${opt(TX, r.type)}</select></div>
       <div class="field"><label for="f-life">算生活消費</label><select id="f-life" name="life">${opt([['1', '是'], ['0', '否']], String(r.life))}</select></div></div>
       <div class="fields2"><div class="field"><label for="f-main">主分類</label><select id="f-main" name="main"><option value="">（未分類）</option>${opt(mainOptions(), r.main || '')}</select></div>
@@ -1136,7 +1136,11 @@ async function saveRow(key) {
     const body = { ...m, date: f.date, amount: E.calcAmount(f.amount), desc: f.desc, account: f.account, txType: f.txType, life: +f.life, myShare: f.myShare === '' ? null : E.calcAmount(f.myShare), splitWith: f.splitWith || null, main: f.main || null, sub: f.sub || null, essential: f.essential || detail?.essential || null, fixed: f.fixed || detail?.fixed || null, receipt: E.RECEIPTS.includes(f.receipt) ? f.receipt : null };
     if ('trip' in f) { body.trip = f.trip || null; body.tripCat = f.trip ? (f.tripCat || body.tripCat || '其他') : null; }
     const paidBy = 'paidBy' in f ? E.whoName(f.paidBy || '') : (m.paidBy || '');
-    if (paidBy && paidBy !== ME && body.txType === 'Expense') Object.assign(body, { paidBy, myShare: null, splitWith: null, splits: null, account: '旅伴先付' }); // 旅伴先付：金額就是我那份，錢不是從我的帳戶出
+    if (paidBy && paidBy !== ME && body.txType === 'Expense') {
+      // 從「我自己付」改成旅伴先付：有填我負擔金額的話，那就是我那份，原本的金額當整張單（paidTotal），不然整筆都會算成欠對方
+      if (!m.paidBy && f.myShare !== '' && f.myShare != null) { const ms = moneyTwd(f.myShare, m.fx && +m.fx.rate); if (ms == null || isNaN(ms) || ms < 0 || ms > body.amount) { toast('我負擔金額要介於 0 和總金額之間'); return; } if (ms < body.amount) { body.paidTotal = body.amount; body.amount = ms; } }
+      Object.assign(body, { paidBy, myShare: null, splitWith: null, splits: null, account: '旅伴先付' }); // 旅伴先付：金額就是我那份，錢不是從我的帳戶出
+    }
     else { delete body.paidBy; delete body.paidTotal;
       if (body.account === '旅伴先付') { toast('改成我自己付的話，選一下付款帳戶'); return; }
       const rate = m.fx && +m.fx.rate; const ms = f.myShare === '' ? null : moneyTwd(f.myShare, rate); if (ms != null && isNaN(ms)) { toast('我負擔金額看不懂'); return; }
