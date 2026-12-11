@@ -366,3 +366,25 @@ console.log('vnd thousand-dots ok');
   c = E.importCheck({ kind: 'invest', holdings: [{}], external: [] }, null); assert.ok(!c.block);
 }
 console.log('import guard ok');
+{ // 旅行預算
+  const t = { id: 'tv', start: '2031-05-13', end: '2031-05-18', budget: 60000, budgetBy: { 餐飲: 12000, 購物: 0 } };
+  const rows = [
+    { date: '2031-02-01', type: 'Expense', amount: 15000, tripCat: '交通' }, // 機票，出發前買的
+    { date: '2031-05-13', type: 'Expense', amount: 3000, tripCat: '餐飲' },
+    { date: '2031-05-14', type: 'Expense', amount: 9000, tripCat: '餐飲' },
+    { date: '2031-05-14', type: 'Expense', amount: 6000, tripCat: '購物' },
+  ];
+  const sm = { rows, mine: 33000, by: { 交通: 15000, 餐飲: 12000, 購物: 6000 } };
+  assert.strictEqual(E.tripBudget({ ...t, budget: 0, budgetBy: {} }, sm, '2031-05-14'), null); // 沒設預算：不顯示
+  let b = E.tripBudget(t, sm, '2031-05-15');
+  assert.strictEqual(b.phase, 'during'); assert.strictEqual(b.pre, 15000); assert.strictEqual(b.left, 27000);
+  assert.strictEqual(b.daysLeft, 4); assert.strictEqual(b.perDay, 6750); // 27000 ÷ 4 天（含今天）
+  assert.strictEqual(b.paceSpent, 15000 + 45000 * 3 / 6); assert.strictEqual(b.ahead, 33000 - 37500);
+  assert.deepStrictEqual(b.cats.map(c => [c.cat, c.left]), [['餐飲', 0]]); // 0 的類別不算有設
+  b = E.tripBudget(t, sm, '2031-04-01'); assert.strictEqual(b.phase, 'before'); assert.strictEqual(b.perDay, 4500); assert.strictEqual(b.ahead, null);
+  b = E.tripBudget(t, { ...sm, mine: 71000 }, '2031-05-20'); assert.strictEqual(b.phase, 'after'); assert.ok(b.over); assert.strictEqual(b.left, -11000); assert.strictEqual(b.perDay, null);
+  b = E.tripBudget({ ...t, budget: null }, sm, '2031-05-15'); assert.strictEqual(b.budget, null); assert.strictEqual(b.cats.length, 1); // 只設類別預算也可以
+  const refund = [...rows, { date: '2031-05-16', type: 'Income', amount: 1000, tripCat: '退稅／退款' }];
+  assert.strictEqual(E.tripBudget(t, { rows: refund, mine: 32000, by: sm.by }, '2031-05-16').left, 28000);
+}
+console.log('trip budget ok');
