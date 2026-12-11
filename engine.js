@@ -1168,6 +1168,27 @@
     }
     return { rows: rows.concat(refunds), mine, gross, others: gross - mine, by, byAcct, fxAmt, cashFx, refund, count: rows.length + refunds.length };
   };
+  // 依品項分帳：items = [[品名, 數量, 單價, 歸屬人?], …]（外幣帳用外幣）。
+  // 沒標歸屬人的算我；品項加總跟帳單總額的差（折扣、稅、服務費）按比例分給每個人。
+  // 回傳台幣：{mine, people:[{who, amt}], fx:[{who, amt}]（外幣）, itemsTotal, bill, factor}
+  E.itemSplit = function (items, bill, grossTwd, rate, me) {
+    me = me || '我'; rate = +rate || 1;
+    const g = new Map();
+    for (const it of items || []) {
+      if (!Array.isArray(it)) continue;
+      const v = (+it[1] || 0) * (+it[2] || 0), who = E.whoName(it[3] || '') || me;
+      if (!v) continue;
+      if (v < 0 && who === me) continue; // 沒標人的折扣行：按比例分（下面的 factor）
+      g.set(who, (g.get(who) || 0) + v);
+    }
+    const itemsTotal = [...g.values()].reduce((a, v) => a + v, 0);
+    if (!(itemsTotal > 0) || !(+bill > 0)) return null;
+    const factor = +bill / itemsTotal;
+    const fx = [...g].filter(([w]) => w !== me).map(([who, v]) => ({ who, amt: Math.round(v * factor * 100) / 100 }));
+    const people = fx.map(x => ({ who: x.who, amt: Math.round(x.amt * rate) })).filter(x => x.amt > 0);
+    const others = people.reduce((a, x) => a + x.amt, 0);
+    return { mine: Math.max(0, Math.round((+grossTwd - others) * 100) / 100), people, fx, itemsTotal: Math.round(itemsTotal * 100) / 100, bill: +bill, factor };
+  };
   // ------------------------------------------------------------ 代墊對象（每人要收多少）
   E.whoName = s => txt(s).replace(/^(旅伴|代墊|朋友)\s*[：:]\s*/, '').replace(/\s+/g, ' ').trim();
   E.parseWho = function (text, amount, rate) {

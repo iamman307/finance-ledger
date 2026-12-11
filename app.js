@@ -991,7 +991,7 @@ function itemsEditor(m, r) {
   const items = m.items || [];
   return `<div class="field"><label>品項${cur ? `（金額用 ${esc(cur)}）` : ''}</label>
     <div class="itemhead"><span></span><span>數量</span><span>單價</span><span>歸屬（留空＝我）</span><span></span></div>
-    <div id="f-items" data-cur="${esc(cur || '')}" data-total="${cur ? +m.fx.amt || 0 : +m.amount || 0}">${items.map(itemRow).join('')}</div>
+    <div id="f-items" data-cur="${esc(cur || '')}" data-total="${cur ? +m.fx.amt || 0 : +m.amount || 0}" data-gross="${+m.amount || 0}" data-rate="${cur ? +m.fx.rate || '' : ''}" data-paidby="${esc(m.paidBy || '')}">${items.map(itemRow).join('')}</div>
     <datalist id="itemwho">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
     <div class="chips"><button type="button" class="chip" data-act="itemadd">＋ 加品項</button>${items.length ? '' : '<span class="sub">沒有發票的帳也可以列品項；歸屬留空＝我的。</span>'}</div>
     <div class="sub" id="f-items-sum"></div></div>`;
@@ -1025,7 +1025,8 @@ function renderItemsSum() {
   const total = r.items.reduce((a, [, q, p]) => a + q * p, 0), bill = +box.dataset.total || 0;
   const groups = itemGroups(r.items);
   const diff = Math.round((bill - total) * 100) / 100;
-  out.innerHTML = `${r.items.length} 個品項合計 ${sym}${fmt(total, 2)}${bill ? (Math.abs(diff) < 1 ? '，和總金額一致 ✓' : `，<span style="color:var(--warn)">和總金額差 ${sym}${fmt(diff, 2)}</span>（折扣、稅或漏列）`) : ''}${groups.length > 1 || (groups[0] && groups[0][0] !== ME) ? `<br>依人：${groups.map(([k, v]) => `${esc(k)} ${sym}${fmt(v, 2)}`).join('・')}` : ''}`;
+  const others = groups.some(([k]) => k !== ME) && !box.dataset.paidby;
+  out.innerHTML = `${r.items.length} 個品項合計 ${sym}${fmt(total, 2)}${bill ? (Math.abs(diff) < 1 ? '，和總金額一致 ✓' : `，<span style="color:var(--warn)">和總金額差 ${sym}${fmt(diff, 2)}</span>（折扣、稅或漏列）`) : ''}${groups.length > 1 || (groups[0] && groups[0][0] !== ME) ? `<br>依人：${groups.map(([k, v]) => `${esc(k)} ${sym}${fmt(v, 2)}`).join('・')}` : ''}${others ? `<br><button type="button" class="chip" data-act="itemsplit">按品項重算代墊</button> <span>會填好下面的我負擔金額和代墊對象，按儲存才寫入</span>` : ''}`;
 }
 function bindItems() {
   const box = $('#f-items'); if (!box) return;
@@ -1754,6 +1755,17 @@ document.addEventListener('click', async e => {
     const now = new Date().toISOString(); let ok = 0;
     for (const i of its) { const txKey = 'cash:' + Date.now().toString(36) + ok; if (await write('ovr/' + hashId('s', i.recv.key + '>' + d.n + '>' + txKey), { kind: 'settle', recvKey: i.recv.key, who: d.n, txKey, amount: Math.round(i.open * 100) / 100, createdAt: now }, true)) ok++; }
     closeSheet(); toast(`已記錄 ${d.n} 收回 ${ok} 筆`);
+  }
+  else if (a === 'itemsplit') {
+    const box = $('#f-items'); const r = readItems(); if (!box || !r) return;
+    if (r.err) { toast(r.err); return; }
+    const sp = E.itemSplit(r.items, +box.dataset.total, +box.dataset.gross, +box.dataset.rate || 1, ME);
+    if (!sp) { toast('品項金額加起來是 0，先填單價'); return; }
+    if (!sp.people.length) { toast('品項都沒有標別人，整筆都是你的'); return; }
+    $('#f-share').value = sp.mine;
+    $('#f-who').innerHTML = sp.people.map(p => whoRow(p.who, p.amt)).join('');
+    const gap = Math.abs(sp.bill - sp.itemsTotal) >= 1;
+    toast(`已按品項填好：我 ${fmt(sp.mine)}・${sp.people.map(p => `${p.who} ${fmt(p.amt)}`).join('・')}${gap ? '（沒標人的折扣、稅或對不上的差額，按比例分給每個人）' : ''}，按儲存才會寫入`);
   }
   else if (a === 'whoadd') { const box = t.closest('.whofield').querySelector('.whobox'); box.insertAdjacentHTML('beforeend', whoRow()); box.lastElementChild.querySelector('.who-n').focus(); }
   else if (a === 'whodel') { const box = t.closest('.whobox'); t.closest('.whorow').remove(); if (!box.querySelector('.whorow')) box.insertAdjacentHTML('beforeend', whoRow()); }

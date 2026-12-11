@@ -348,3 +348,19 @@ console.log('vnd ok');
   assert.deepStrictEqual(P('A 1.500；B', 2000, null), [['A', 2], ['B', 1998]]); // 沒有外幣記號的點照舊是小數
 }
 console.log('vnd thousand-dots ok');
+{
+  // 依品項分帳：沒標人的是我的；折扣、稅按比例分
+  const items = [['河粉', 2, 60000, ''], ['春捲', 1, 80000, '小美'], ['啤酒', 2, 30000, '阿哲'], ['咖啡', 1, 40000, '小美'], ['折扣', 1, -20000]];
+  const r = E.itemSplit(items, 280000, 350, 0.00125, '我'); // 品項 300,000，折扣後帳單 280,000
+  assert.strictEqual(r.itemsTotal, 300000);
+  assert.deepStrictEqual(r.fx, [{ who: '小美', amt: 112000 }, { who: '阿哲', amt: 56000 }]);
+  assert.deepStrictEqual(r.people, [{ who: '小美', amt: 140 }, { who: '阿哲', amt: 70 }]);
+  assert.strictEqual(r.mine, 140);
+  const odd = E.itemSplit([['A', 1, 333, 'X'], ['B', 1, 333, 'Y'], ['C', 1, 334]], 1000, 1001, 1);
+  assert.strictEqual(odd.mine + odd.people.reduce((a, x) => a + x.amt, 0), 1001, '四捨五入的差算我的，總額不變');
+  const t = E.itemSplit([['A', 1, 100, '旅伴：小美'], ['B', 3, 50]], 250, 250, 1);
+  assert.deepStrictEqual([t.mine, t.people], [150, [{ who: '小美', amt: 100 }]]);
+  assert.deepStrictEqual(E.itemSplit([['A', 1, 100], ['B', 1, 50]], 150, 150, 1).people, [], '都沒標人＝全部是我的');
+  assert.strictEqual(E.itemSplit([], 150, 150, 1), null);
+}
+console.log('item split ok');
