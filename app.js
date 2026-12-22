@@ -207,6 +207,7 @@ function doneUndo(msg, was, later) {
   toast(msg, { label: '復原', act: 'undo' });
 }
 function runUndo() { const u = undo; if (!u) { toast('來不及復原了'); return; } clearTimeout(u.t); undo = null; for (const [p, data] of u.was) data ? write(p, data) : remove(p); reopen(); toast('已復原'); }
+const TAP = { t: 0, x: 0, y: 0, el: null, swap: 0 }; // 上一次點的位置；swap＝畫面上次換掉的時間（見 doubleTap）
 function confirmTwice(btn, msg) { if (btn.dataset.confirm) return true; btn.dataset.confirm = '1'; btn.textContent = msg; return false; }
 
 // ---------------------------------------------------------------- derived
@@ -1295,7 +1296,7 @@ function openSheet(html, again) {
 let watcher = null;
 const topLayer = () => document.querySelector('.photoview') || $('#sheet-root .sheet');
 function sheetState() {
-  const on = !!topLayer(); document.documentElement.classList.toggle('sheet-open', on);
+  TAP.swap = Date.now(); const on = !!topLayer(); document.documentElement.classList.toggle('sheet-open', on);
   if (!on) { if (watcher) { watcher.destroy(); watcher = null; } return; }
   if (watcher || !('CloseWatcher' in window)) return;
   try { watcher = new CloseWatcher(); watcher.onclose = () => { watcher = null; closeTop(); sheetState(); }; } catch (e) { watcher = null; }
@@ -1921,7 +1922,7 @@ const a0 = el => el && el.dataset ? el.dataset.act : null;
 // 從別頁點進明細：套用篩選、清掉之前的搜尋字、從最上面看起
 function openList(filter) { S.filter = filter; S.q = ''; S.scope = 'month'; if (S.tab === 'list') { render(); window.scrollTo({ top: 0 }); } else goTab('list'); }
 function goTab(k, dir) {
-  if (!k || k === S.tab) return;
+  if (!k || k === S.tab) return; TAP.swap = Date.now();
   S.composing = false;
   S.tab = k; try { localStorage.setItem('fin.tab', k); } catch (_) {}
   closeAll(); render(); window.scrollTo({ top: 0 }); fabShow(true);
@@ -2241,8 +2242,17 @@ function saveQuick(again) {
 }
 
 // ---------------------------------------------------------------- events
+// 連點兩下的第二下：第一下已經把畫面換掉（視窗開關、換分頁），第二下會點到原本在後面的東西，不理它。
+// 「再按一次確認」也不能被連點兩下直接帶過
+function doubleTap(e, el) {
+  if (!e.detail) return false; // 鍵盤或程式觸發的
+  const now = Date.now(), near = now - TAP.t < 400 && Math.hypot(e.clientX - TAP.x, e.clientY - TAP.y) < 30;
+  if (near && (TAP.swap >= TAP.t || (el.dataset.confirm && TAP.el === el))) return true;
+  Object.assign(TAP, { t: now, x: e.clientX, y: e.clientY, el }); return false;
+}
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-tab],[data-act]'); if (!t) return;
+  if (doubleTap(e, t)) { e.preventDefault(); return; }
   if (t.dataset.tab) { goTab(t.dataset.tab); return; }
   if (Date.now() - (SW.done || 0) < 400 && t.closest('.swipe')) return; // 剛滑完，不當成點擊
   if (a0(t) === 'editrow') { const sw = t.closest('.swipe.open'); if (sw) { closeSwipe(sw); return; } }
