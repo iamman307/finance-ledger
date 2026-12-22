@@ -841,20 +841,33 @@
       else if (o && o.action === 'ignore') item.status = '已忽略';
       einv.push(item); return item;
     }).filter(i => i.status === '帳上找不到');
+    // 效能：帳和發票都先換成「第幾天」，帳依金額（元）和日期建索引，不用每張發票掃一次整個帳
+    const dnCache = new Map();
+    const dn = d => { let v = dnCache.get(d); if (v === undefined) { v = Math.round(Date.parse(d) / 864e5); dnCache.set(d, v); } return v; };
+    const poolIdx = new Map(pool.map((r, i) => [r, i]));
+    const byYuan = new Map(), byDay = new Map();
+    for (const r of pool) {
+      const y = Math.round(einvAmt(r)); if (!byYuan.has(y)) byYuan.set(y, []); byYuan.get(y).push(r);
+      const d = dn(r.date); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r);
+    }
+    const near = (map, c, w) => { const out = []; for (let k = c - w; k <= c + w; k++) { const l = map.get(k); if (l) out.push(...l); } return out.sort((a, b) => poolIdx.get(a) - poolIdx.get(b)); };
+    const poolByKey = new Map(); for (const r of poolAll) if (!poolByKey.has(r.key)) poolByKey.set(r.key, r);
     const take = (item, hit, how) => { usedEinv.add(hit.key); item.match = hit.key; item.status = '已對上'; item.how = how; item.dayGap = dayDiff(hit.date, item.date); hit.store = item.store; hit.einv = item.inv; };
     // 1) 手動連結、同一張發票號碼
     for (const item of live) {
       const o = einvOvr.get(item.inv);
-      const hit = (o && o.action === 'link' && poolAll.find(r => r.key === o.key && !usedEinv.has(r.key))) || byInvManual.get(item.inv);
+      const linked = o && o.action === 'link' ? poolByKey.get(o.key) : null;
+      const hit = (linked && !usedEinv.has(linked.key) && linked) || byInvManual.get(item.inv);
       if (hit) take(item, hit, o && o.action === 'link' ? '手動確認' : '同一張發票');
     }
     // 2) 金額相同、日期差 2 天內；3) 金額相同、7 天內且只有一筆（網購常晚開發票）
     for (const [win, uniqueOnly] of [[2, false], [7, true]]) {
       for (const item of live) {
         if (item.match) continue;
-        const cands = pool.filter(r => !usedEinv.has(r.key) && Math.abs(einvAmt(r) - item.total) < 0.5 && Math.abs(dayDiff(r.date, item.date)) <= win);
+        const di = dn(item.date);
+        const cands = near(byYuan, Math.round(item.total), 1).filter(r => !usedEinv.has(r.key) && Math.abs(einvAmt(r) - item.total) < 0.5 && Math.abs(dn(r.date) - di) <= win);
         if (uniqueOnly && cands.length !== 1) continue;
-        cands.sort((a, b) => Math.abs(dayDiff(a.date, item.date)) - Math.abs(dayDiff(b.date, item.date)) || srcRank[a.src] - srcRank[b.src]);
+        cands.sort((a, b) => Math.abs(dn(a.date) - di) - Math.abs(dn(b.date) - di) || srcRank[a.src] - srcRank[b.src]);
         if (cands[0]) take(item, cands[0], win === 2 ? '金額日期相同' : '金額相同');
       }
     }
@@ -863,8 +876,9 @@
       if (item.match) continue;
       const o = einvOvr.get(item.inv);
       const rejected = new Set(o && o.action === 'nosuggest' ? o.keys || [] : []);
-      const cands = pool.filter(r => !usedEinv.has(r.key) && !rejected.has(r.key) && Math.abs(dayDiff(r.date, item.date)) <= 1 && Math.abs(einvAmt(r) - item.total) <= Math.max(20, item.total * 0.05));
-      cands.sort((a, b) => Math.abs(einvAmt(a) - item.total) - Math.abs(einvAmt(b) - item.total) || Math.abs(dayDiff(a.date, item.date)) - Math.abs(dayDiff(b.date, item.date)));
+      const di = dn(item.date);
+      const cands = near(byDay, di, 1).filter(r => !usedEinv.has(r.key) && !rejected.has(r.key) && Math.abs(einvAmt(r) - item.total) <= Math.max(20, item.total * 0.05));
+      cands.sort((a, b) => Math.abs(einvAmt(a) - item.total) - Math.abs(einvAmt(b) - item.total) || Math.abs(dn(a.date) - di) - Math.abs(dn(b.date) - di));
       if (cands[0]) { item.suggest = cands[0].key; item.status = '待確認'; }
     }
 

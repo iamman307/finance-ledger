@@ -452,3 +452,16 @@ console.log('trip net settle ok');
   assert.strictEqual(E.itemSplit([], 150, 150, 1), null);
 }
 console.log('item split ok');
+// 載具發票配對（加索引後）：金額差 0.5 的邊界、日期視窗、同分時先手動再 APP
+{
+  const inv = (no, date, total) => ({ inv: no, date, total, status: '', items: [], seller: 's', store: 's' });
+  const f = { kind: 'einvoice', file: 'e', rows: [inv('CC00000001', '2030-04-10', 120), inv('CC00000002', '2030-04-10', 200), inv('CC00000003', '2030-04-20', 77), inv('CC00000004', '2030-04-25', 300)], from: '2030-04-01', to: '2030-04-30' };
+  const mk = (id, date, amount) => ({ id, date, amount, desc: id, main: '餐飲', receipt: 'carrier' });
+  const r = E.compute({ files: [f], config: {}, ovr: [], manual: [mk('a', '2030-04-11', 120.49), mk('b', '2030-04-10', 200.5), mk('c', '2030-04-26', 77), mk('d', '2030-04-26', 310), mk('e', '2030-04-27', 305)] });
+  const g = n => r.einv.find(x => x.inv === n);
+  assert.deepStrictEqual([g('CC00000001').status, g('CC00000001').match], ['已對上', 'M|a'], '差 0.49 元算同金額');
+  assert.deepStrictEqual([g('CC00000002').status, g('CC00000002').suggest], ['待確認', 'M|b'], '差 0.5 元不算同金額，列待確認');
+  assert.deepStrictEqual([g('CC00000003').status, g('CC00000003').how], ['已對上', '金額相同'], '6 天內唯一一筆');
+  assert.deepStrictEqual([g('CC00000004').status, g('CC00000004').suggest], ['待確認', 'M|d'], '金額接近、1 天內，挑金額最接近的');
+}
+console.log('einvoice index ok');
