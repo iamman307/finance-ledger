@@ -1202,18 +1202,12 @@ function importPanel(imp) {
   const nTxt = x => (x.n == null ? '' : '・' + (x.was != null && x.was !== x.n ? `${x.was} → ` : '') + x.n + ' 筆');
   return `<div class="panel" style="background:var(--paper)"><header><h2>${imp.busy ? '處理中…' : '檢查結果'}</h2><span class="sub">${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join('・')}</span></header>
     ${held.length ? `<div class="callout">有 ${held.length} 個檔案的解析結果看起來不對，這次先不寫入，帳簿裡原本的資料不會動。確認檔案沒問題再重新選一次；筆數變少但確定是對的，可以按「仍要寫入」。</div>` : ''}
-    <div class="filelist">${imp.items.filter(x => x.state !== '未變更').map(x => `<div class="f"><span>${esc(x.name)}</span><span class="pill ${pill(x.state)}">${x.state}${nTxt(x)}</span>${x.err ? `<span class="e">${esc(x.err)}</span>` : ''}${x.state === '待確認' && !imp.busy ? `<button class="linkbtn" style="grid-column:1/-1;justify-self:end" data-act="impforce" data-id="${esc(x.id)}">仍要寫入</button>` : ''}</div>`).join('') || '<div class="sub">所有檔案都和帳簿裡的一樣，不用更新。</div>'}</div>
-    <div class="toolbar" style="justify-content:flex-end"><button class="btn" data-act="impcancel">取消</button><button class="btn primary" data-act="impgo" ${todo.length && !imp.busy ? '' : 'disabled'}>寫入 ${todo.length} 個檔案</button></div></div>`;
-}
-let xlsxReady = null;
-function loadXLSX() {
-  if (window.XLSX) return Promise.resolve();
-  return xlsxReady ||= new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/xlsx.full.min.js?v=0.18.5'; s.onload = ok; s.onerror = () => no(new Error('無法載入 Excel 讀取元件')); document.head.appendChild(s); });
+    <div class="filelist">${imp.items.filter(x => x.state !== '未變更').map(x => `<div class="f"><span>${esc(x.name)}</span><span class="pill ${pill(x.state)}">${x.state}${nTxt(x)}</span>${x.err ? `<span class="e">${esc(x.err)}</span>` : ''}${x.state === '待確認' && !imp.busy ? `<button class="linkbtn" style="grid-column:1/-1;justify-self:end" data-act="impforce" data-id="${esc(x.id)}">仍要寫入</button>` : ''}</div>`).join('') || `<div class="sub">${imp.busy ? '正在讀檔…' : '所有檔案都和帳簿裡的一樣，不用更新。'}</div>`}</div>
+    ${imp.busy && !imp.items.length ? '' : `<div class="toolbar" style="justify-content:flex-end"><button class="btn" data-act="impcancel">${todo.length ? '取消' : '關閉'}</button>${todo.length ? `<button class="btn primary" data-act="impgo" ${imp.busy ? 'disabled' : ''}>寫入 ${todo.length} 個檔案</button>` : ''}</div>`}</div>`;
 }
 async function handleFiles(list) {
   const files = [...list];
   S.import = { busy: true, items: [] }; render();
-  if (files.some(f => /\.xlsx?$/i.test(f.name))) { try { await loadXLSX(); } catch (e) { toast(e.message); S.import = null; render(); return; } }
   const byId = new Map(S.raw.map(f => [f._id, f]));
   const items = [];
   for (const file of files) {
@@ -1225,8 +1219,7 @@ async function handleFiles(list) {
       if (kind === 'invest') doc = E.parseInvestAny(file.name, JSON.parse(await file.text()));
       else if (kind === 'einvoice') { const buf = await file.arrayBuffer(); let text; try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (_) { text = new TextDecoder('big5').decode(buf); } doc = E.parseEinvoiceCSV(file.name, text); }
       else {
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-        const sheets = wb.SheetNames.map(n => [n, XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null })]);
+        const sheets = await E.readXlsx(await file.arrayBuffer());
         if (kind === 'app') doc = E.parseApp(file.name, (sheets.find(s => s[0] === 'Sheet1') || sheets[0])[1]);
         else if (kind === 'bank-mega') doc = E.parseBankMega(file.name, sheets);
         else if (kind === 'bank-esun') doc = E.parseBankEsun(file.name, sheets);
@@ -1243,8 +1236,7 @@ async function handleFiles(list) {
       const notes = [...new Set([...(doc.problems || []), ...chk.reasons])];
       items.push({ name: file.name, id, doc, state, n: doc.rows || doc.holdings ? chk.n : null, was: chk.was, err: notes.length ? notes.join('；') : null });
     } catch (e) {
-      const msg = /password|encrypt|CFB|ECMA-376/i.test(String(e.message)) ? '檔案有密碼保護，請在 Excel 移除密碼後另存再匯入' : e.message;
-      items.push({ name: file.name, state: '錯誤', err: msg });
+      items.push({ name: file.name, state: '錯誤', err: e.message });
     }
   }
   items.sort((a, b) => a.name.localeCompare(b.name));
