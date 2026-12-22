@@ -373,7 +373,7 @@
       if (!x) { x = { inv, date, card: txt(r[C.card]).trim(), status: txt(r[C.status]).trim(), allowance: txt(r[C.allow]).trim() === '是', sellerId: txt(r[C.sid]).trim(), seller: txt(r[C.sname]).trim(), address: C.addr >= 0 ? txt(r[C.addr]).trim() : '', total: 0, items: [] }; map.set(inv, x); }
       const amt = toNum(r[C.amt]) || 0;
       x.total += amt;
-      x.items.push({ name: txt(r[C.item]).trim(), qty: toNum(r[C.qty]) ?? 1, price: toNum(r[C.price]) ?? 0, amount: amt });
+      x.items.push({ name: txt(r[C.item]).trim(), qty: toNumOrNull(r[C.qty]) ?? 1, price: toNumOrNull(r[C.price]) ?? 0, amount: amt });
     }
     const invoices = [...map.values()].map(x => ({ ...x, total: Math.round(x.total * 100) / 100, store: E.shortStore(x.seller) })).sort((a, b) => a.date.localeCompare(b.date) || a.inv.localeCompare(b.inv));
     if (!invoices.length) problems.push('檔案裡沒有發票');
