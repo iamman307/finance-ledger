@@ -575,4 +575,24 @@ console.log('guess category ok');
   const x = E.fixedPending(L, cfg, '2030-05', '2030-05-10')[0]; assert.deepStrictEqual([x.day, x.last.amount], [5, 9000]);
   assert.deepStrictEqual(x.recent.map(r => r.desc), [x.last.desc], '同一個寫法只列最近一次');
 }
+{ // 收過、還過的：同一次記的併成一組
+  const at = '2030-05-10T04:00:00.000Z', res = { app: [], card: [], receivables: [{ key: 'r1', who: '小美', desc: '晚餐', trip: 'tx' }, { key: 'r2', who: '小美', desc: '門票', trip: 'tx' }], payables: [{ key: 'p1', who: '小美', desc: '計程車', trip: 'tx' }],
+    bank: [{ key: 'B1', date: '2030-05-11', settledBy: 'bank:x' }] };
+  const ovr = [{ _id: '1', kind: 'settle', recvKey: 'r1', who: '小美', txKey: 'offset:tx:a', amount: 200, createdAt: at }, { _id: '2', kind: 'paysettle', payKey: 'p1', who: '小美', txKey: 'offset:tx:a', amount: 200, createdAt: at }, { _id: '3', kind: 'settle', recvKey: 'r2', who: '小美', txKey: 'bank:x', amount: 300, createdAt: at },
+    { _id: '4', kind: 'settle', recvKey: 'r1', txKey: 'cash:z', amount: 50, createdAt: '2030-05-12T04:00:00.000Z' }, { _id: '5', kind: 'cardmatch' }];
+  const h = E.settleHistory(res, ovr); assert.deepStrictEqual(h.map(x => [x.who, x.got, x.paid, x.offset, x.ids, x.how]), [['小美', 50, 0, 0, ['4'], ['現金']], ['小美', 300, 0, 200, ['1', '2', '3'], ['互抵', '轉帳（5/11 那筆）']]]);
+  assert.deepStrictEqual(h[1].trips, ['tx']);
+}
+{ // 傳給對方的明細：括號內的備註不帶出去
+  const A = [{ date: '2030-05-02', desc: '門票（刷我的卡（含手續費））', amount: 1200 }, { date: '2030-05-01', desc: '晚餐', amount: 300.4 }], B = [{ date: '2030-05-03', desc: '計程車', amount: 500 }];
+  assert.strictEqual(E.settleText({ title: '假旅行', recv: A }), '假旅行\n\n5/1 晚餐 300\n5/2 門票 1,200\n\n你要給我 1,500 元');
+  assert.ok(E.settleText({ title: 'x', recv: A, pay: B }).endsWith('小計 500\n\n互抵後你要給我 1,000 元')); assert.ok(E.settleText({ title: 'x', recv: B, pay: B }).endsWith('互抵後剛好兩清')); assert.ok(E.settleText({ title: 'x', pay: B }).endsWith('我要給你 500 元'));
+}
+{ // 跟上個月同期、跟前三個月平均比
+  const r = (date, amount, o = {}) => ({ date, month: date.slice(0, 7), type: 'Expense', life: 1, include: 1, main: '餐飲', fixed: '變動', amount, ...o });
+  const L = [r('2030-03-31', 100), r('2030-02-10', 40), r('2030-02-28', 60), r('2030-03-05', 5000, { fixed: '固定' }), r('2030-03-06', 7000, { trip: 'tx' }), r('2030-01-10', 200)];
+  assert.deepStrictEqual(E.paceVsLast(L, '2030-03', '2030-03-31'), { cur: 100, last: 100, diff: 0, prev: '2030-02', day: 28 }); assert.strictEqual(E.paceVsLast(L, '2030-02', '2030-03-31'), null, '只看這個月');
+  assert.deepStrictEqual(E.catShift(L, '2030-03').餐飲, { cur: 12100, avg: 150, diff: 11950 }); assert.strictEqual(E.catShift(L, '2030-02'), null, '前面只有一個月有帳，不比');
+}
+console.log('history, text & compare ok');
 console.log('settle & fixed ok');

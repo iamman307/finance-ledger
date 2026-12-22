@@ -38,6 +38,7 @@
 - 背景觸發的重畫（同步完成、計時器、離開輸入框）要包 `calm(名稱, 函式)`：手指按著時把按鈕換掉，那一下會沒反應。
 - 頁面會因為同步整頁重畫：頁面裡的輸入欄一定要有 `id`，`keepView`／`restoreView` 才能保留打到一半的內容。
 - 視窗用 `openSheet(html)`／`closeSheet()`；最後一個元素放 `<div class="acts">` 就會固定在底部。點外面、Esc、Android 返回鍵都走 `closeTop()`→`askClose()`（有打東西會先問）。清單類的視窗用 `openSheet(html, again)`，`again` 是重開自己的函式：從它點進別的視窗，關掉或存好後會回到它；要全部關掉用 `closeAll()`。疊在視窗上面的圖層（像看照片）要加進 `topLayer()`，開關後呼叫 `sheetState()`。
+- 會改到或刪掉東西的動作用 `change([[路徑, 內容或 null], …])` 寫，再用 `doneUndo(訊息, r.was)` 提示，使用者可以馬上復原；不能復原的事（刪照片）放 `later` 參數。收款、還款的紀錄一律用 `settleOp()` 產生。
 - 代墊收款／還款（ovr `settle`、`paysettle`）的 `txKey`：對到的那筆入帳或轉出的 key；`bank:<戳記>`＝轉帳了但明細還沒匯入，**同一次轉帳的幾筆要用同一個**，匯入後 `E.compute` 才對得上總額；`cash:`＝現金（會算進錢包盤點）；`offset:`＝互抵。
 - `GitStore.write()` 當下就通知畫面，上傳順利不會再通知一次；上傳狀態看 `onStatus`。
 - 記一筆的分類：`Q.picked`＝使用者自己選過，選過就不能再用 `guessFromDesc()` 蓋掉。
