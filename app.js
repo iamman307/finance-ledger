@@ -385,8 +385,17 @@ function todos() {
     const au = E.auditMonth(S.res.ledger, m, S.ovr).length; if (au) out.push([`${mm(m)}可能記錯`, `${au} 筆`, 'recon', m]);
     const ev = (S.res.einv || []).filter(x => x.date.slice(0, 7) === m && ['帳上找不到', '待確認'].includes(x.status)).length; if (ev) out.push([`${mm(m)}載具發票對不上`, `${ev} 張`, 'recon', m]);
   }
+  const bad = health(); if (bad.length) out.push([bad.length === 1 ? bad[0].title : `有 ${bad.length} 筆資料怪怪的`, bad.length === 1 ? '點進去處理' : bad.map(x => x.title).slice(0, 2).join('、'), '@health', cur]);
   if (S.nw[E.util.addMonths(prev, -1)] && !S.nw[prev]) out.push([`${mm(prev)}底的資產還沒填`, '數一下錢包，帶入建議值就好', 'assets', prev]);
   return out;
+}
+const health = () => E.healthCheck(S.config || {}, S.manual, S.ovr, S.res || {});
+function sheetHealth() {
+  const l = health(); if (!l.length) { toast('都處理好了'); closeSheet(); return; }
+  const btn = x => (x.kind === 'cat' ? `<button class="btn small" data-act="editrow" data-key="${esc('M|' + x.id)}">改分類</button>` : x.kind === 'over' ? '<button class="btn small" data-act="gomonth" data-to="recon" data-m="">去對帳頁</button>'
+    : `${x.kind === 'double' ? `<button class="btn small" data-act="editrow" data-key="${esc('M|' + x.id)}">看一下</button>` : ''}<button class="btn small danger" data-act="healthfix" data-k="${x.kind}" data-id="${esc(x.id ?? x.index)}">${x.kind === 'shell' ? '刪掉' : '刪掉多的那筆'}</button>`);
+  openSheet(`<h3>資料健檢</h3><div class="list">${l.map(x => `<div class="row" style="cursor:default;grid-template-columns:1fr"><span class="t">${esc(x.title)}</span><span class="sub">${esc(x.text)}</span><span style="display:flex;gap:8px;padding-top:4px">${btn(x)}</span></div>`).join('')}</div>
+    <div class="acts"><button class="btn" data-act="closesheet">關閉</button></div>`, sheetHealth);
 }
 function todoPanel() {
   const l = todos(); if (!l.length) return '';
@@ -1864,18 +1873,20 @@ function einvSection(m) {
   const L = new Map(S.res.ledger.map(r => [r.key, r]));
   const carrierMiss = (S.res.einvMissing || []).map(k => L.get(k)).filter(r => r && r.month === m);
   const paperN = S.res.ledger.filter(r => r.month === m && r.receipt === 'paper').length;
+  const seller = new Map(); for (const x of miss) { const k = String(x.sellerId); if (!seller.has(k)) seller.set(k, []); seller.get(k).push(x); }
+  const many = [...seller].filter(([, l]) => l.length > 1), skips = S.ovr.filter(o => o.kind === 'einvskip');
   const head = x => `<span class="t">${esc(x.store)}</span><span class="m"><span>${x.date.slice(5).replace('-', '/')}</span>${einvItemsText(x) ? `<span>${esc(einvItemsText(x))}</span>` : ''}</span>`;
   return `<section class="panel"><header><h2>載具發票</h2><span style="display:flex;gap:6px;align-items:center"><span class="pill ${miss.length + sug.length + carrierMiss.length ? 'warn' : 'ok'}">${miss.length + sug.length + carrierMiss.length ? `${miss.length + sug.length + carrierMiss.length} 筆要看` : '全部對上'}</span>${btn}</span></header>
     <div class="sub">資料到 ${esc((all[all.length - 1] || {}).date || '')}</div>
     <div class="sub">共 ${ev.length} 張・已對上 ${ok.length}${sug.length ? `・待確認 ${sug.length}` : ''}${miss.length ? `・帳上找不到 ${miss.length}` : ''}${ign.length ? `・已忽略 ${ign.length}` : ''}</div>
-    ${sug.length ? `<h3 class="mini">金額差一點，是同一筆嗎？</h3><div class="pairs">${sug.map(x => { const r = L.get(x.suggest); return `<div class="pair"><div class="side"><span class="k">載具發票</span><span>${esc(x.store)}</span><span class="sub num">${x.date}・${fmt(x.total)}</span></div><div class="side"><span class="k">帳上</span><span>${esc(r.desc || r.bill || '')}</span><span class="sub num">${r.date}・${fmt(r.gross ?? r.amount)}・差 ${fmt(x.total - (r.gross ?? r.amount))}</span></div><div class="acts"><button class="btn small primary" data-act="einvlink" data-inv="${esc(x.inv)}" data-key="${esc(r.key)}">是同一筆</button><button class="btn small" data-act="einvnot" data-inv="${esc(x.inv)}" data-key="${esc(r.key)}">不是</button></div></div>`; }).join('')}</div>` : ''}
-    ${miss.length ? `<h3 class="mini">帳上找不到（可能漏記）</h3><div class="list">${miss.map(x => `<div class="row" style="cursor:default"><span>${head(x)}</span><span class="a">${fmt(x.total)}<br><span style="display:inline-flex;gap:6px;margin-top:4px"><button class="btn small primary" data-act="einvadd" data-inv="${esc(x.inv)}">補記</button><button class="btn small" data-act="einvign" data-inv="${esc(x.inv)}">忽略</button></span></span></div>`).join('')}</div>
+    ${sug.length ? `<h3 class="mini">金額差一點，是同一筆嗎？</h3><div class="pairs">${sug.map(x => { const r = L.get(x.suggest); return `<div class="pair"><div class="side"><span class="k">載具發票</span><span>${esc(x.store)}</span><span class="sub num">${x.date}・${fmt(x.total)}</span></div><div class="side"><span class="k">帳上</span><span>${esc(r.desc || r.bill || '')}</span><span class="sub num">${r.date}・${fmt(r.gross ?? r.amount)}・差 ${fmt(x.total - (r.gross ?? r.amount))}</span></div>${x.why ? `<div class="sub" style="grid-column:1/-1">${esc(x.why)}</div>` : ''}<div class="acts"><button class="btn small primary" data-act="einvlink" data-inv="${esc(x.inv)}" data-key="${esc(r.key)}">是同一筆</button>${x.fixable ? `<button class="btn small" data-act="einvfix" data-inv="${esc(x.inv)}" data-key="${esc(r.key)}">是，金額改成 ${fmt(x.total)}</button>` : ''}<button class="btn small" data-act="einvnot" data-inv="${esc(x.inv)}" data-key="${esc(r.key)}">不是</button></div></div>`; }).join('')}</div>` : ''}
+    ${miss.length ? `<h3 class="mini">帳上找不到（可能漏記）</h3>${many.map(([id, l]) => `<div class="callout" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><span>${esc(l[0].store)}有 ${l.length} 張，共 ${fmt(l.reduce((a, x) => a + x.total, 0))}。跟生活花費無關的話，可以整家不用對。</span><button class="btn small" data-act="einvskip" data-id="${esc(id)}" data-n="${esc(l[0].store)}">這家都略過</button></div>`).join('')}<div class="list">${miss.map(x => `<div class="row" style="cursor:default"><span>${head(x)}</span><span class="a">${fmt(x.total)}<br><span style="display:inline-flex;gap:6px;margin-top:4px"><button class="btn small primary" data-act="einvadd" data-inv="${esc(x.inv)}">補記</button><button class="btn small" data-act="einvign" data-inv="${esc(x.inv)}">忽略</button></span></span></div>`).join('')}</div>
       <div class="sub">「忽略」用在不是你付的（例如別人用你的載具）、或已經用別的方式記過的。</div>` : ''}
     ${carrierMiss.length ? `<h3 class="mini">標了載具，雲端卻找不到</h3><div class="list">${carrierMiss.map(r => `<button type="button" class="row" data-act="editrow" data-key="${esc(r.key)}"><span><span class="t">${esc(r.desc || r.bill || r.main || '')}</span><span class="m"><span>${r.date.slice(5).replace('-', '/')}</span><span>${esc(r.account || '')}</span></span></span><span class="a">${fmt(r.gross ?? r.amount)}</span></button>`).join('')}</div>
-      <div class="sub">可能結帳時忘了刷條碼、金額記錯，或其實拿的是紙本。點進去改金額，或把「發票」改成紙本／無發票。</div>` : ''}
+      <div class="sub">可能結帳時忘了刷條碼、金額記錯，或其實拿的是紙本。點進去改金額，或把「發票」改成紙本／無發票。</div>${carrierMiss.length > 1 ? `<div><button class="btn small" data-act="carriernone" data-m="${m}">${carrierMiss.length} 筆都改成無發票</button></div>` : ''}` : ''}
     ${paperN ? `<div class="sub">這個月有 ${paperN} 張紙本發票，記得留著對獎 🧾</div>` : ''}
-    ${ok.length ? `<details><summary>已對上 ${ok.length} 張（已幫這些帳補上店名）</summary><div class="list">${ok.map(x => { const r = L.get(x.match); return `<button type="button" class="row" data-act="editrow" data-key="${esc(x.match)}"><span>${head(x)}<span class="m"><span>← ${esc(r ? (r.desc || r.bill || '') : '')}</span>${x.how && x.how !== '金額日期相同' ? `<span>${esc(x.how)}${x.dayGap ? `（差 ${Math.abs(x.dayGap)} 天）` : ''}</span>` : ''}</span></span><span class="a">${fmt(x.total)}</span></button>`; }).join('')}</div></details>` : ''}
-    ${ign.length ? `<details><summary>已忽略 ${ign.length} 張</summary><div class="list">${ign.map(x => `<div class="row" style="cursor:default"><span>${head(x)}</span><span class="a">${fmt(x.total)}<br><button class="linkbtn" data-act="einvundo" data-inv="${esc(x.inv)}">還原</button></span></div>`).join('')}</div></details>` : ''}
+    ${ok.length ? `<details><summary>已對上 ${ok.length} 張（已幫這些帳補上店名）</summary><div class="list">${ok.map(x => { const r = L.get(x.match); return `<button type="button" class="row" data-act="editrow" data-key="${esc(x.match)}"><span>${head(x)}<span class="m"><span>← ${esc(r ? (r.desc || r.bill || '') : '')}${x.also ? ` 等 ${x.also.length + 1} 筆` : ''}</span>${x.how && x.how !== '金額日期相同' ? `<span>${esc(x.how)}${x.dayGap ? `（差 ${Math.abs(x.dayGap)} 天）` : ''}</span>` : ''}</span></span><span class="a">${fmt(x.total)}</span></button>`; }).join('')}</div></details>` : ''}
+    ${ign.length ? `<details><summary>已忽略 ${ign.length} 張</summary><div class="list">${ign.map(x => `<div class="row" style="cursor:default"><span>${head(x)}</span><span class="a">${fmt(x.total)}<br>${x.skipped ? '<span class="sub">整家略過</span>' : `<button class="linkbtn" data-act="einvundo" data-inv="${esc(x.inv)}">還原</button>`}</span></div>`).join('')}</div>${skips.length ? `<div class="sub">整家略過：${skips.map(o => `${esc(o.seller || o.sellerId)} <button class="linkbtn" data-act="einvunskip" data-id="${esc(o._id)}">取消</button>`).join('、')}</div>` : ''}</details>` : ''}
   </section>`;
 }
 async function importEinvoiceFile(file) {
@@ -2257,7 +2268,14 @@ document.addEventListener('click', async e => {
   else if (a === 'flowyear') { S.flowYear = d.y; render(); }
   else if (a === 'catfilter') openList('cat:' + d.cat);
   else if (a === 'alllist') openList('all');
-  else if (a === 'gomonth') { if (monthsAvailable().includes(d.m)) S.month = d.m; goTab(d.to); }
+  else if (a === 'gomonth') { if (d.to === '@health') { sheetHealth(); return; } if (monthsAvailable().includes(d.m)) S.month = d.m; closeAll(); if (d.to === S.tab) render(); else goTab(d.to); }
+  else if (a === 'healthfix') { // 刪之前再確認一次現在還是有問題的那筆（同步後順序可能變了）
+    const x = health().find(x => x.kind === d.k && String(x.id ?? x.index) === d.id); if (!x) { reopen(); return; } if (!confirmTwice(t, '再按一次刪掉')) return;
+    const m = x.kind === 'debt' ? null : manualById(x.id), ph = m ? photosOf(m) : [];
+    const r = x.kind === 'debt' ? { was: snap(['config/main']), ok: saveConfig({ debts: S.config.debts.filter((_, i) => i !== x.index) }) } : change([['manual/' + (m._id || m.id), null]]);
+    const drop = () => ph.forEach(p => S.db.deletePhoto(p).catch(() => {})); reopen(); if (!r.ok) return;
+    if (x.kind === 'shell') { drop(); toast('已刪掉'); } else doneUndo('已刪掉', r.was, ph.length ? drop : null); // 空的那筆本來就存不回去，不給復原
+  }
   else if (a === 'filter') { S.filter = d.f; render(); }
   else if (a === 'scope') { S.scope = d.v; renderListBody(); }
   else if (a === 'caltoggle') { try { localStorage.setItem('fin.cal', calOn() ? '0' : '1'); } catch (_) {} render(); }
@@ -2315,6 +2333,16 @@ document.addEventListener('click', async e => {
   else if (a === 'auditok') { if (await write('ovr/' + hashId('k', d.key), { kind: 'auditok', key: d.key, createdAt: new Date().toISOString() })) toast('好，這筆不會再列出來'); }
   else if (a === 'einvadd') einvQuick(d.inv);
   else if (a === 'einvign') { if (await write('ovr/' + hashId('e', d.inv), { kind: 'einv', inv: d.inv, action: 'ignore', createdAt: new Date().toISOString() })) toast('已忽略'); }
+  else if (a === 'einvskip') { const r = change([['ovr/' + hashId('k', d.id), { kind: 'einvskip', sellerId: d.id, seller: d.n, createdAt: new Date().toISOString() }]]); if (r.ok) doneUndo(`${d.n}的發票以後都不用對`, r.was); }
+  else if (a === 'einvunskip') { const r = change([['ovr/' + d.id, null]]); if (r.ok) doneUndo('這家的發票會再拿來對帳', r.was); }
+  else if (a === 'einvfix') { // 帳上打錯金額：改成發票的金額，順便對上
+    const x = (S.res.einv || []).find(e => e.inv === d.inv), row = S.res.app.find(r => r.key === d.key), m = row && manualById(row.manualId); if (!x || !m) return; const body = { ...m, amount: x.total }; delete body._id;
+    const r = change([['manual/' + row.manualId, body], ['ovr/' + hashId('e', d.inv), { kind: 'einv', inv: d.inv, action: 'link', key: d.key, createdAt: new Date().toISOString() }]]); if (r.ok) doneUndo(`${m.desc || '這筆'}改成 ${fmt(x.total)}`, r.was);
+  }
+  else if (a === 'carriernone') {
+    const L = new Map(S.res.ledger.map(r => [r.key, r])), rows = (S.res.einvMissing || []).map(k => L.get(k)).filter(r => r && r.month === d.m && manualById(r.manualId)); if (!rows.length || !confirmTwice(t, `再按一次，${rows.length} 筆都改成無發票`)) return;
+    const r = change(rows.map(x => { const body = { ...manualById(x.manualId), receipt: 'none' }; delete body._id; return ['manual/' + x.manualId, body]; })); if (r.ok) doneUndo(`${r.ok} 筆改成無發票了`, r.was);
+  }
   else if (a === 'einvundo') { const o = S.ovr.find(x => x.kind === 'einv' && x.inv === d.inv); if (o) doneUndo('已改回待處理', change([['ovr/' + o._id, null]]).was); }
   else if (a === 'einvlink') { if (await write('ovr/' + hashId('e', d.inv), { kind: 'einv', inv: d.inv, action: 'link', key: d.key, createdAt: new Date().toISOString() })) toast('已對上，帳上那筆會補上店名'); }
   else if (a === 'einvnot') { const o = S.ovr.find(x => x.kind === 'einv' && x.inv === d.inv); const keys = [...new Set([...(o && o.action === 'nosuggest' ? o.keys || [] : []), d.key])]; if (await write('ovr/' + hashId('e', d.inv), { kind: 'einv', inv: d.inv, action: 'nosuggest', keys, createdAt: new Date().toISOString() })) toast('好，這張改列帳上找不到'); }
