@@ -79,13 +79,13 @@ const taipeiToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tai
 function runChecks(root) {
   const node = process.execPath;
   const tests = fs.readdirSync(path.join(root, 'tests')).filter(f => f.endsWith('.test.cjs')).sort().map(f => ['tests/' + f]);
-  const cmds = [...tests, ...['engine.js', 'store.js', 'app.js'].map(f => ['--check', f])];
+  const cmds = [...tests, ...['engine.js', 'store.js', 'app.js', 'sw.js'].map(f => ['--check', f]), ['-e', "JSON.parse(require('fs').readFileSync('manifest.webmanifest', 'utf8'))"]];
   let ok = true;
   for (const args of cmds) {
     const r = spawnSync(node, args, { cwd: root, encoding: 'utf8' });
     const pass = r.status === 0;
     ok = ok && pass;
-    console.log(`${pass ? '✓' : '✗'} node ${args.join(' ')}`);
+    console.log(`${pass ? '✓' : '✗'} ${args[0] === '-e' ? 'manifest.webmanifest 是正確的 JSON' : 'node ' + args.join(' ')}`);
     if (!pass) process.stdout.write((r.stdout || '') + (r.stderr || ''));
   }
   return ok;
