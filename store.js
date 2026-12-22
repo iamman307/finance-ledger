@@ -22,8 +22,6 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new TextDecoder().decode(bytes);
   }
-  const cacheGet = k => { try { return JSON.parse(localStorage.getItem('fin.c.' + k) || 'null'); } catch (e) { return null; } };
-  const cachePut = (k, v) => { try { localStorage.setItem('fin.c.' + k, JSON.stringify(v)); } catch (e) { /* quota: ignore, cache is optional */ } };
   const rawFileOf = id => { const seg = String(id).split('.')[1] || 'misc'; return 'raw/' + (/^\d{4}-\d{2}$/.test(seg) ? seg : seg === '-' ? 'invest' : 'misc') + '.json'; };
 
   // ---------------------------------------------------------------- 收據照片佇列（這台裝置）
@@ -33,25 +31,22 @@
   const PQ_DB = 'finance-ledger', PQ_STORE = 'photoq', PQ_LS = 'fin.photoq';
   const lsQueue = () => { try { return JSON.parse(localStorage.getItem(PQ_LS) || '{}'); } catch (e) { return {}; } };
   const lsSave = q => { try { if (Object.keys(q).length) localStorage.setItem(PQ_LS, JSON.stringify(q)); else localStorage.removeItem(PQ_LS); return true; } catch (e) { return false; } };
-  function makePhotoQueue(idb) {
+  // 小型 key-value 倉庫（IndexedDB）。瀏覽器不支援或打不開時改用 fb（各自的 localStorage 版本）；onOpen 在每次打開連線後跑一次（搬舊資料用）
+  function kvStore(idb, dbName, storeName, fb, onOpen) {
     let dbp = null;
     const open = () => dbp ||= new Promise((ok, no) => {
       if (!idb) { no(new Error('no indexedDB')); return; }
-      let r; try { r = idb.open(PQ_DB, 1); } catch (e) { no(e); return; }
-      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(PQ_STORE)) r.result.createObjectStore(PQ_STORE); };
+      let r; try { r = idb.open(dbName, 1); } catch (e) { no(e); return; }
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(storeName)) r.result.createObjectStore(storeName); };
       r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('indexedDB blocked'));
     }).then(async db => {
       db.onversionchange = () => db.close(); db.onclose = () => { dbp = null; }; // 連線被瀏覽器關掉時，下次重新開
-      const old = lsQueue(), keys = Object.keys(old);
-      if (keys.length) {
-        await tx(db, 'readwrite', st => { for (const k of keys) st.put(old[k], k); });
-        const left = lsQueue(); for (const k of keys) if (left[k] === old[k]) delete left[k]; lsSave(left);
-      }
+      if (onOpen) await onOpen(fn => tx(db, 'readwrite', fn));
       return db;
     });
     function tx(db, mode, fn) {
       return new Promise((ok, no) => {
-        const t = db.transaction(PQ_STORE, mode); const out = fn(t.objectStore(PQ_STORE));
+        const t = db.transaction(storeName, mode); const out = fn(t.objectStore(storeName));
         t.oncomplete = () => ok(out && 'result' in out ? out.result : undefined); t.onerror = () => no(t.error); t.onabort = () => no(t.error || new Error('aborted'));
       });
     }
@@ -59,13 +54,51 @@
     return {
       all() {
         return viaDb(db => new Promise((ok, no) => {
-          const t = db.transaction(PQ_STORE, 'readonly'), st = t.objectStore(PQ_STORE), k = st.getAllKeys(), v = st.getAll();
+          const t = db.transaction(storeName, 'readonly'), st = t.objectStore(storeName), k = st.getAllKeys(), v = st.getAll();
           t.oncomplete = () => ok(Object.fromEntries(k.result.map((key, i) => [key, v.result[i]]))); t.onerror = () => no(t.error);
-        }), lsQueue);
+        }), fb.all);
       },
-      get(path) { return viaDb(db => tx(db, 'readonly', st => st.get(path)), () => lsQueue()[path]); },
-      put(path, b64) { return viaDb(db => tx(db, 'readwrite', st => { st.put(b64, path); }).then(() => true, () => false), () => { const q = lsQueue(); q[path] = b64; return lsSave(q); }); },
-      del(path) { return viaDb(db => tx(db, 'readwrite', st => { st.delete(path); }), () => { const q = lsQueue(); if (path in q) { delete q[path]; lsSave(q); } }); },
+      get(key) { return viaDb(db => tx(db, 'readonly', st => st.get(key)), () => fb.get(key)); },
+      put(key, val) { return viaDb(db => tx(db, 'readwrite', st => { st.put(val, key); }).then(() => true, () => false), () => fb.put(key, val)); },
+      del(key) { return viaDb(db => tx(db, 'readwrite', st => { st.delete(key); }), () => fb.del(key)); },
+    };
+  }
+  const makePhotoQueue = idb => kvStore(idb, PQ_DB, PQ_STORE, {
+    all: lsQueue, get: path => lsQueue()[path],
+    put(path, b64) { const q = lsQueue(); q[path] = b64; return lsSave(q); },
+    del(path) { const q = lsQueue(); if (path in q) { delete q[path]; lsSave(q); } },
+  }, async write => {
+    const old = lsQueue(), keys = Object.keys(old); if (!keys.length) return;
+    await write(st => { for (const k of keys) st.put(old[k], k); });
+    const left = lsQueue(); for (const k of keys) if (left[k] === old[k]) delete left[k]; lsSave(left);
+  });
+
+  // ---------------------------------------------------------------- 離線快取（每個檔的 {sha, text}）
+  // 打開 App 先用它畫出上次的內容，不用等網路；沒網路時也靠它。放 IndexedDB：localStorage 只有約 5 MB，
+  // 而且跟同網域的 Stock Claude 共用，塞滿了兩邊都存不進去。key＝「帳號/repo|路徑」，換 repo 不會讀到別人的。
+  // 1.25.0 以前放在 localStorage 'fin.c.*'，第一次打開時搬過來。
+  const FC_LS = 'fin.c.', ETAGS = '#etags', INDEX = '#index'; // INDEX：上次同步時 raw/ 底下有哪些檔，離線時看得出來少了哪幾個
+  const lsKeys = () => { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(FC_LS)) out.push(k); } return out; };
+  const lsRead = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+  function makeFileCache(idb, repo) {
+    const pre = repo + '|';
+    const kv = kvStore(idb, 'finance-ledger-cache', 'files', { // 沒有 IndexedDB 時：localStorage 'fin.c.帳號/repo|路徑'
+      all: () => Object.fromEntries(lsKeys().map(k => [k.slice(FC_LS.length), lsRead(k)])),
+      get: key => lsRead(FC_LS + key),
+      put: (key, v) => { try { localStorage.setItem(FC_LS + key, JSON.stringify(v)); return true; } catch (e) { return false; } },
+      del: key => { try { localStorage.removeItem(FC_LS + key); } catch (e) { /* 沒有就算了 */ } },
+    }, async write => {
+      const old = lsKeys().filter(k => !k.includes('|')).map(k => [k, lsRead(k)]); if (!old.length) return;
+      await write(st => { for (const [k, v] of old) if (v && v.text) st.put(v, pre + k.slice(FC_LS.length)); });
+      for (const [k] of old) localStorage.removeItem(k);
+    });
+    const quiet = p => p.catch(() => {}); // 快取只是加速用，寫不進去不影響存檔
+    return {
+      async all() { const o = await kv.all().catch(() => ({})); return new Map(Object.entries(o).filter(([k, v]) => k.startsWith(pre) && v && typeof v.text === 'string').map(([k, v]) => [k.slice(pre.length), v])); },
+      get: path => kv.get(pre + path).catch(() => null),
+      put: (path, v) => quiet(kv.put(pre + path, v)),
+      del: path => quiet(kv.del(pre + path)),
+      async clear() { for (const path of (await this.all()).keys()) await this.del(path); },
     };
   }
 
@@ -80,6 +113,7 @@
       this.dirty = new Map();     // repo path -> [{op, path, data}]
       this.timer = null; this.flushing = null;
       this.epoch = 0;             // 每次自己存檔成功就 +1：同步檢查途中變了，代表拿到的可能是存檔前的內容
+      this.wroteAt = new Map();   // path -> 自己上次存檔的時間
       this.replaced = new Map();  // 'path|sha' -> 被自己的存檔換掉的時間（GitHub 剛存完偶爾還會回舊版本）
       this.status = 'idle'; this.onStatus = null;
     }
@@ -100,6 +134,7 @@
       if (res.status === 404 && (!opts.method || opts.method === 'GET')) return null;
       if (!res.ok) {
         let msg = res.statusText; try { msg = (await res.json()).message || msg; } catch (e) {}
+        if (res.status === 401) throw new StoreError('unauthenticated', 'GitHub token 過期或失效了。重新產生一個貼上就好，帳都還在');
         const code = res.status === 401 ? 'unauthenticated' : res.status === 403 ? 'forbidden' : res.status === 409 || res.status === 422 ? 'conflict' : 'unavailable';
         throw new StoreError(code, `GitHub ${res.status}：${msg}`);
       }
@@ -109,7 +144,13 @@
       if (tag && out && typeof out === 'object') Object.defineProperty(out, 'etag', { value: tag });
       return out;
     }
-    commitEtag(key, r) { if (r && r.etag) (this.etags ||= new Map()).set(key, r.etag); }
+    commitEtag(key, r) {
+      if (!r || !r.etag) return; (this.etags ||= new Map()).set(key, r.etag);
+      this.cache.put(ETAGS, { sha: '', text: JSON.stringify([...this.etags].map(([k, tag]) => [k, tag, this.fingerprint(k)])) });
+    }
+    // 這個 ETag 是對哪個內容說的：下次打開時，快取的內容還是那一份才能用
+    fingerprint(key) { return key === 'raw/' ? [...this.files].filter(([p]) => p.startsWith('raw/')).map(([p, sha]) => p + sha).sort().join() : this.files.get(key) || ''; }
+    get cache() { return this._fc ||= makeFileCache(typeof indexedDB !== 'undefined' ? indexedDB : null, this.owner + '/' + this.repo); }
     async checkAccess() {
       const r = await this.api('');
       if (!r) throw new StoreError('not_found', '找不到這個 repo，或 token 沒有它的權限');
@@ -119,12 +160,12 @@
       return r;
     }
     async readFile(path, knownSha) {
-      const c = cacheGet(path);
+      const c = knownSha ? await this.cache.get(path) : null;
       if (knownSha && c && c.sha === knownSha) return { sha: c.sha, text: c.text };
       const r = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
       if (!r) return null;
       const text = await this.textOf(r);
-      cachePut(path, { sha: r.sha, text });
+      this.cache.put(path, { sha: r.sha, text });
       return { sha: r.sha, text };
     }
     // contents API 對超過 1 MB 的檔案只回空的 content（encoding: none），要改用 blobs API 才拿得到內容
@@ -153,37 +194,55 @@
       const want = list.filter(f => f.type === 'file' && f.name.endsWith('.json'));
       const stateMeta = await this.api(`/contents/state.json?ref=${encodeURIComponent(this.branch)}`);
       const jobs = want.map(async f => { const r = await this.readFile(f.path, f.sha); if (r) { this.files.set(f.path, r.sha); this.ingest(f.path, r.text); } });
-      if (stateMeta) { const text = await this.textOf(stateMeta); this.files.set('state.json', stateMeta.sha); this.ingest('state.json', text); cachePut('state.json', { sha: stateMeta.sha, text }); }
-      for (let i = 0; i < jobs.length; i += 6) await Promise.all(jobs.slice(i, i + 6));
+      if (stateMeta) { const text = await this.textOf(stateMeta); this.files.set('state.json', stateMeta.sha); this.ingest('state.json', text); this.cache.put('state.json', { sha: stateMeta.sha, text }); }
+      await Promise.all(jobs);
+      this.saveIndex();
       this.setStatus('synced');
       this.emit();
     }
-    loadFromCache() { // offline fallback
-      let n = 0;
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i); if (!k || !k.startsWith('fin.c.')) continue;
-        const path = k.slice(6), c = cacheGet(path); if (c) { this.ingest(path, c.text); this.files.set(path, c.sha); n++; }
+    saveIndex() { this.cache.put(INDEX, { sha: '', text: JSON.stringify([...this.files.keys()].filter(p => p.startsWith('raw/')).sort()) }); }
+    // 先用這台裝置上次存的內容開起來，不等網路；接著呼叫 connect() 拿最新的。
+    // 回傳 false＝沒有快取（第一次用、剛換 repo），要走 checkAccess()＋load()
+    async startFromCache() {
+      const all = await this.cache.all(); if (!all.has('state.json')) return false;
+      let index = []; try { index = JSON.parse((all.get(INDEX) || {}).text || '[]'); } catch (e) { /* 沒有清單就不檢查 */ }
+      for (const [path, c] of all) {
+        if (path === INDEX || path === ETAGS) continue;
+        try { this.ingest(path, c.text); this.files.set(path, c.sha); } catch (e) { this.cache.del(path); if (path === 'state.json') { this.docs.clear(); this.files.clear(); return false; } }
       }
-      this.emit(); return n;
+      try { this.etags = new Map(JSON.parse((all.get(ETAGS) || {}).text || '[]').filter(([k, , f]) => f && f === this.fingerprint(k)).map(([k, tag]) => [k, tag])); } catch (e) { this.etags = new Map(); }
+      this.missing = index.filter(p => !this.files.has(p)); // 這幾個舊月份沒存在這台裝置
+      if (this.missing.length) this.etags.delete('raw/'); // 少了檔案就要重新拿清單補齊
+      this.mustVerify = true; // 還沒確認過 repo 是不是 private、token 還能不能寫：確認之前不上傳
+      this.emit(); return true;
     }
-    async refresh() { // pick up edits made on another device
+    // 確認權限 → 拿最新的內容 → 補傳還沒上傳的。連不上或 token 失效就丟出錯誤，畫面照常用快取、照常記帳
+    async connect() {
+      await (this.checking ||= this.checkAccess().finally(() => { this.checking = null; }));
+      this.mustVerify = false;
+      if (this.dirty.size) await this.flush();
+      if (!(await this.refresh())) this.again = true; // 剛好在存檔：存完再拿一次
+      this.flushPhotos().catch(() => {});
+    }
+    // 拿別台裝置改的內容。回傳 true＝已經是最新的；false＝正在存檔或連不上，這次沒拿到
+    async refresh() {
       const epoch = this.epoch;
       const busy = () => this.dirty.size > 0 || !!this.flushing || this.epoch !== epoch;
-      if (busy()) return;
-      // 自己剛存過的檔案，一分鐘內又讀到存檔前的版本＝GitHub 還沒更新完，不是別台裝置改的。套用的話，剛記的帳會從畫面上消失
-      const old = (path, sha) => Date.now() - (this.replaced.get(path + '|' + sha) || 0) < 60000;
+      if (busy()) return false;
+      // 自己剛存過的檔案又讀到存檔前的版本＝GitHub 還沒更新完（它的回應會快取 60 秒），不是別台裝置改的。套用的話，剛記的帳會從畫面上消失
+      const old = (path, sha) => Date.now() - (this.replaced.get(path + '|' + sha) || 0) < 90000;
       let sawOld = false;
       try {
         // 帶 If-None-Match：沒變的話 GitHub 回 304，不用重新下載整份（也不算 rate limit）
         const meta = await this.api(`/contents/state.json?ref=${encodeURIComponent(this.branch)}`, { etag: 'state.json' });
         let changed = false;
-        if (busy()) return;
+        if (busy()) return false;
         if (meta && !meta.notModified && old('state.json', meta.sha)) sawOld = true;
         else if (meta && !meta.notModified && meta.sha !== this.files.get('state.json')) {
           const text = await this.textOf(meta);
           // 等網路的這段時間記了新的帳：這次先不套用，存完之後下一次 refresh 再拿（不然會把剛記的蓋掉）
-          if (busy()) return;
-          this.files.set('state.json', meta.sha); this.ingest('state.json', text); cachePut('state.json', { sha: meta.sha, text }); changed = true;
+          if (busy()) return false;
+          this.files.set('state.json', meta.sha); this.ingest('state.json', text); this.cache.put('state.json', { sha: meta.sha, text }); changed = true;
         }
         if (meta && !meta.notModified && !sawOld) this.commitEtag('state.json', meta);
         const list = await this.api(`/contents/raw?ref=${encodeURIComponent(this.branch)}`, { etag: 'raw/' });
@@ -191,13 +250,24 @@
         if (list && !list.notModified) for (const f of list) if (f.type === 'file' && f.sha !== this.files.get(f.path)) {
           if (old(f.path, f.sha)) { oldList = true; continue; }
           const r = await this.readFile(f.path, f.sha);
-          if (busy()) { if (changed) this.emit(); return; }
+          if (busy()) { if (changed) this.emit(); return false; }
           if (r) { this.files.set(f.path, r.sha); this.ingest(f.path, r.text); changed = true; }
         }
-        if (list && !list.notModified && !oldList) this.commitEtag('raw/', list);
+        // 別台裝置刪掉的原始檔：這裡也拿掉（自己剛寫的檔，清單可能還沒更新，先不動）
+        if (list && !list.notModified) {
+          const there = new Set(list.map(f => f.path));
+          for (const path of [...this.files.keys()]) if (path.startsWith('raw/') && !there.has(path) && Date.now() - (this.wroteAt.get(path) || 0) > 90000) { this.dropFile(path); changed = true; }
+          if (!oldList) this.commitEtag('raw/', list);
+          this.missing = []; this.saveIndex();
+        }
         this.setStatus('synced');
         if (changed) this.emit();
-      } catch (e) { this.setStatus('offline', e.message); }
+        return true;
+      } catch (e) { this.setStatus(e.code === 'unauthenticated' ? 'auth' : 'offline', e.message); return false; }
+    }
+    dropFile(path) {
+      for (const k of [...this.docs.keys()]) if (k.startsWith('raw/') && rawFileOf(k.slice(4)) === path) this.docs.delete(k);
+      this.files.delete(path); this.cache.del(path);
     }
     emit() { for (const s of this.subs) { try { s(); } catch (e) { console.error(e); } } }
     snapshotOf(path) { const d = this.docs.get(path); return { id: path.split('/').pop(), exists: d !== undefined, data: () => d, metadata: { fromCache: false, hasPendingWrites: this.dirty.size > 0 } }; }
@@ -285,7 +355,17 @@
       const waiters = this.waiters || []; this.waiters = [];
       const batch = this.dirty; this.dirty = new Map();
       this.inflight = [...batch.values()].flat();
+      const giveUp = e => { // 沒存成功：編輯留在佇列裡，下次存檔或 retry() 再送
+        for (const [f, o] of batch) { if (!this.dirty.has(f)) this.dirty.set(f, []); this.dirty.get(f).unshift(...o); }
+        this.inflight = []; this.persistPending();
+        if (e.code === 'unauthenticated') this.setStatus('auth', e.message);
+        else if (e.code) this.setStatus('error', e.message); else this.setStatus('offline', '沒有網路，已先存在這台裝置，連上網路後自動同步');
+        waiters.forEach(w => w.reject(e)); this.flushing = null;
+      };
       this.flushing = (async () => {
+        await null; // 讓 this.flushing 先設定好：不然馬上失敗（保險擋下）時清不掉，下一次 flush 會無窮迴圈
+        // 從快取開起來的：先確認 repo 還是 private、token 能寫，才准上傳
+        if (this.mustVerify) { try { await (this.checking ||= this.checkAccess().finally(() => { this.checking = null; })); this.mustVerify = false; } catch (e) { giveUp(e); return; } }
         for (const [file, ops] of batch) {
           for (let attempt = 0; attempt < 4; attempt++) {
             const isEmptyRaw = file !== 'state.json' && this.serialize(file) === '{}';
@@ -293,7 +373,7 @@
               const sha = this.files.get(file);
               if (isEmptyRaw) {
                 if (sha) await this.api(`/contents/${file}`, { method: 'DELETE', body: JSON.stringify({ message: `刪除 ${file}`, sha, branch: this.branch }) });
-                this.files.delete(file); try { localStorage.removeItem('fin.c.' + file); } catch (e) {}
+                this.files.delete(file); this.cache.del(file); this.saveIndex();
               } else {
                 // 保險：曾經讀到過設定，現在卻要寫出沒有設定的 state.json，代表記憶體裡的資料不完整，拒絕覆蓋
                 if (file === 'state.json' && this.stateSeen && !this.docs.has('config/main')) throw new StoreError('guard', '資料看起來不完整，為了不覆蓋 GitHub 上的帳，這次沒有儲存。請重新整理後再試');
@@ -303,18 +383,14 @@
                 const r = await this.api(`/contents/${file}`, { method: 'PUT', body: JSON.stringify(body) });
                 if (sha && sha !== r.content.sha) this.replaced.set(file + '|' + sha, Date.now());
                 this.replaced.delete(file + '|' + r.content.sha);
-                this.files.set(file, r.content.sha); cachePut(file, { sha: r.content.sha, text });
+                const isNew = !this.files.has(file);
+                this.files.set(file, r.content.sha); this.cache.put(file, { sha: r.content.sha, text }); this.wroteAt.set(file, Date.now());
+                if (isNew && file !== 'state.json') this.saveIndex();
               }
               this.epoch++;
               break;
             } catch (e) {
-              if (e.code !== 'conflict' || attempt === 3) {
-                // keep unsaved edits queued so the next write (or retry()) sends them again
-                for (const [f, o] of batch) { if (!this.dirty.has(f)) this.dirty.set(f, []); this.dirty.get(f).unshift(...o); }
-                this.inflight = []; this.persistPending();
-                if (e.code) this.setStatus('error', e.message); else this.setStatus('offline', '沒有網路，已先存在這台裝置，連上網路後自動同步');
-                waiters.forEach(w => w.reject(e)); this.flushing = null; return;
-              }
+              if (e.code !== 'conflict' || attempt === 3) { giveUp(e); return; }
               // someone else (the other device) changed this file: reload it and replay our edits on top
               if (attempt) await new Promise(k => setTimeout(k, 400 * attempt)); // 剛存完的內容 GitHub 可能還沒更新，隔一下再讀
               const r = await this.readFile(file, null);
@@ -328,6 +404,7 @@
         waiters.forEach(w => w.resolve());
         this.flushing = null;
         this.emit();
+        if (this.again && !this.dirty.size) { this.again = false; this.refresh(); }
       })();
       return this.flushing;
     }

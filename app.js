@@ -31,6 +31,17 @@ const ICON = {
 };
 const TABS = [['home', '總覽'], ['flow', '收支'], ['recon', '對帳'], ['list', '明細'], ['assets', '資產'], ['data', '匯入']];
 
+// ---------------------------------------------------------------- 按著的時候不要重畫
+// 手指按下去到放開之間，按鈕要是被重畫換掉，那一下就會沒反應。背景觸發的重畫（同步完成、離開輸入框、計時器）一律用 calm()，
+// 會等這一下點完再做；使用者點擊直接造成的重畫照常馬上做。
+const press = { on: false, t: 0, wait: new Map() };
+const letGo = ms => { clearTimeout(press.t); press.t = setTimeout(() => { press.on = false; const fs = [...press.wait.values()]; press.wait.clear(); fs.forEach(f => f()); }, ms); };
+for (const ev of ['pointerdown', 'mousedown']) document.addEventListener(ev, () => { press.on = true; letGo(1500); }, true); // 1.5 秒：長按或漏掉放開事件時不要一直等
+document.addEventListener('pointerup', () => letGo(400), true); // 觸控：放開後才會補送 mousedown、click
+for (const ev of ['mouseup', 'pointercancel']) document.addEventListener(ev, () => letGo(0), true);
+document.addEventListener('click', () => { press.on = false; letGo(0); }, true);
+function calm(key, f) { if (press.on) press.wait.set(key, f); else f(); }
+
 // ---------------------------------------------------------------- data
 const MC = m => E.monthConfig(S.config, m); // 這個月實際用的設定（含單月覆寫）
 function recompute() {
@@ -55,7 +66,12 @@ const todayISO = () => E.util.localDate(new Date());
 const APP_VERSION = (() => { try { const el = document.querySelector('script[src*="app.js"]'); return el ? new URL(el.src, location.href).searchParams.get('v') : null; } catch (e) { return null; } })();
 const GH_KEY = 'fin.gh';
 function ghSettings() { try { return JSON.parse(localStorage.getItem(GH_KEY) || 'null'); } catch (e) { return null; } }
-const STATUS_ZH = { loading: '讀取中…', saving: '儲存中…', synced: '已同步', offline: '離線（顯示上次的資料）', error: '儲存失敗', idle: '' };
+const STATUS_ZH = { loading: '更新中…', saving: '上傳中…', synced: '已同步', offline: '離線', error: '上傳失敗', auth: 'token 失效', idle: '' };
+// 左上角的狀態：同步了沒、還有幾筆沒上傳
+function showSync() {
+  const n = S.db ? S.db.pendingOps().length : 0, st = S.syncState, wait = n ? `・${n} 筆待上傳` : '';
+  $('#sync').textContent = st === 'offline' ? '離線' + (wait || '・顯示上次的資料') : (STATUS_ZH[st] || '') + (['error', 'auth'].includes(st) ? wait : '');
+}
 // 換新版要重新載入：開著視窗、正在打字、有沒儲存的內容就先不要，等關掉視窗或離開 App 時再換
 const canReload = () => !document.querySelector('#sheet-root .sheet, .photoview') && !hasDrafts() && !(document.activeElement && document.activeElement.matches('input, select, textarea'));
 function reloadSoon() {
@@ -70,8 +86,8 @@ async function boot() {
   const store = new window.GitStore(gh);
   S.db = store;
   store.onStatus = (st, detail) => {
-    S.syncState = st; S.syncDetail = detail || '';
-    $('#sync').textContent = `${S.raw.length} 個原始檔 · ${STATUS_ZH[st] || st}`;
+    const was = S.syncState; S.syncState = st; S.syncDetail = detail || ''; showSync();
+    if ((was === 'auth') !== (st === 'auth') && S.res) calm('view', render); // token 失效的提醒出現或消失
     if (st === 'error') toast('上傳到 GitHub 失敗，帳先留在這台裝置：' + (detail || '') + '（到「匯入」頁可重試）');
     if (st !== 'synced' && store.pendingKept === false && !S.fullTold) { S.fullTold = true; toast('這台裝置的空間滿了，剛記的只暫存在這次開啟中：先不要關掉 App，等上面顯示「已同步」'); }
     if (st === 'synced') S.fullTold = false;
@@ -79,14 +95,17 @@ async function boot() {
     if (st === 'synced') S.offlineTold = false;
     const fab = document.getElementById('fab'); if (fab) fab.dataset.state = st;
   };
-  try { await store.checkAccess(); await store.load(); store.restorePending(); }
-  catch (e) {
-    if (e.code === 'unauthenticated' || e.code === 'not_found' || e.code === 'public_repo' || e.code === 'forbidden') { renderSetup(e.message); return; }
-    const n = store.loadFromCache();
-    store.restorePending();
-    store.setStatus('offline', '沒有網路，顯示上次的資料；新記的會先存在這台裝置');
-    if (!n) { $('#view').innerHTML = `<div class="panel empty"><b>連不上 GitHub</b><span class="sub">${esc(e.message)}</span><button class="btn" data-act="reload">重試</button></div>`; return; }
+  const isAuth = e => ['unauthenticated', 'not_found', 'public_repo', 'forbidden'].includes(e.code);
+  // 這台裝置有上次的內容就先畫出來（馬上可以記帳），再到背景拿最新的
+  const cached = await store.startFromCache().catch(() => false);
+  if (!cached) { // 第一次用：要等下載完
+    try { await store.checkAccess(); await store.load(); }
+    catch (e) {
+      if (isAuth(e)) { renderSetup(e.message); return; }
+      $('#view').innerHTML = `<div class="panel empty"><b>連不上 GitHub</b><span class="sub">第一次使用要連網路下載帳本。${esc(e.message)}</span><button class="btn" data-act="reload">重試</button></div>`; return;
+    }
   }
+  store.restorePending();
   const docs = s => s.docs.map(d => ({ _id: d.id, ...d.data() }));
   store.collection('raw').onSnapshot(s => { S.raw = docs(s); S.loaded.raw = true; changed(); });
   store.doc('config/main').onSnapshot(s => { S.config = s.exists ? s.data() : null; S.loaded.cfg = true; changed(); });
@@ -94,7 +113,14 @@ async function boot() {
   store.collection('manual').onSnapshot(s => { S.manual = docs(s); S.loaded.manual = true; changed(); });
   store.collection('nw').onSnapshot(s => { S.nw = Object.fromEntries(docs(s).map(d => [d._id, d])); S.loaded.nw = true; changed(); });
   setTimeout(() => syncStocks(false), 1500);
-  const sync = () => store.retry().catch(() => {}).then(() => store.refresh());
+  const sync = async () => {
+    if (!store.mustVerify) { await store.retry().catch(() => {}); await store.refresh(); return; }
+    try { await store.connect(); }
+    catch (e) {
+      if (isAuth(e)) store.setStatus('auth', e.message); // token 過期、repo 變公開：照樣能看能記，只是先不上傳
+      else store.setStatus('offline', store.missing && store.missing.length ? `有 ${store.missing.length} 個舊月份沒存在這台裝置，數字可能不完整` : '顯示上次的資料，新記的先存在這台裝置');
+    }
+  };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') { if (S.reloadWait && canReload()) location.reload(); return; }
     if (S.day && S.day !== todayISO()) { if (!$('#sheet-root .sheet')) S.month = null; changed(); } // 隔天再打開：回到這個月，「今天」的數字也要換
@@ -102,17 +128,31 @@ async function boot() {
   });
   window.addEventListener('online', sync);
   setInterval(() => { if (document.visibilityState !== 'visible') return; if (S.day && S.day !== todayISO()) changed(); sync(); }, 90000);
-  store.retry().catch(() => {}); // 上次沒傳完的照片
+  if (cached) { store.setStatus('loading'); sync(); } else store.retry().catch(() => {}); // 補傳上次沒傳完的照片
 }
 function renderSetup(err) {
   const gh = ghSettings() || {};
   const owner = gh.owner || (location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '');
   $('#sync').textContent = '尚未連線';
   $('#tabs').innerHTML = ''; $('#monthpick').hidden = true;
+  S.html = null; S.shown = null;
   $('#view').innerHTML = `<h1 class="view">連接你的帳本資料</h1>
   <section class="panel"><header><h2>資料存在你的私人 GitHub repo</h2></header>
     <p class="sub" style="margin:0">這個網頁本身是公開的，但裡面沒有任何數字。你的帳本放在 Private repo，網頁用你的 token 讀寫；token 只存在這台裝置的瀏覽器裡。手機和電腦各設定一次。</p>
-    ${err ? `<div class="callout">${esc(err)}</div>` : ''}
+    ${setupForm(gh, owner, err)}
+    <div style="display:flex;justify-content:flex-end"><button class="btn primary" data-act="ghsave">連線</button></div>
+  </section>`;
+}
+// token 過期時：不用離開畫面，在視窗裡貼新的
+function sheetToken(err) {
+  const gh = ghSettings() || {};
+  openSheet(`<h3>貼上新的 GitHub token</h3><div class="sub">帳本都還在 GitHub 和這台裝置上。換好 token 後會自動把還沒上傳的補傳上去。</div>
+    ${setupForm(gh, gh.owner || '', err)}
+    <div class="acts"><button class="btn" data-act="closesheet">取消</button><button class="btn primary" data-act="ghsave">連線</button></div>`);
+}
+const authBanner = () => (S.syncState !== 'auth' ? '' : `<div class="callout" style="display:grid;gap:6px;justify-items:start"><span><b>${esc(S.syncDetail)}</b></span><span>帳照樣可以記，先存在這台裝置${S.db.pendingOps().length ? `（${S.db.pendingOps().length} 筆還沒上傳）` : ''}，換好 token 會自動補傳。</span><button class="btn small" data-act="ghfix">貼新的 token</button></div>`);
+function setupForm(gh, owner, err) {
+  return `${err ? `<div class="callout">${esc(err)}</div>` : ''}
     <form class="form" id="ghform">
       <div class="fields2"><div class="field"><label for="gh-owner">GitHub 帳號</label><input id="gh-owner" name="owner" value="${esc(owner)}" autocapitalize="off"></div>
       <div class="field"><label for="gh-repo">資料 repo</label><input id="gh-repo" name="repo" value="${esc(gh.repo || 'finance-data')}" autocapitalize="off"></div></div>
@@ -122,16 +162,14 @@ function renderSetup(err) {
       <li>GitHub → Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new token</li>
       <li>Repository access 選 <b>Only select repositories</b>，只勾資料 repo</li>
       <li>Permissions → Repository permissions → <b>Contents：Read and write</b>（其他都不用）</li>
-      <li>Expiration 可選一年；過期後回來這頁貼新的就好</li></ol></details>
-    <div style="display:flex;justify-content:flex-end"><button class="btn primary" data-act="ghsave">連線</button></div>
-  </section>`;
+      <li>Expiration 可選一年；過期後 App 會提醒你貼新的，那段期間記的帳會先留在手機</li></ol></details>`;
 }
 let pend = 0;
 function changed() {
   if (!Object.values(S.loaded).every(Boolean)) return;
   cancelAnimationFrame(pend);
   pend = requestAnimationFrame(() => {
-    recompute(); render(); $('#sync').textContent = `${S.raw.length} 個原始檔 · ${STATUS_ZH[S.syncState] || '已同步'}`;
+    recompute(); calm('view', render); showSync();
     if ((GO === 'quick' || GO === 'camera') && !S.goDone && S.res) { S.goDone = true; sheetQuick(); if (GO === 'camera') setTimeout(() => { const c = $('#q-cam'); if (c) c.click(); }, 300); }
   });
 }
@@ -206,8 +244,8 @@ function render() {
   const v = $('#view');
   if (S.composing && v.contains(document.activeElement)) { S.renderLater = true; return; } // 注音、拼音選字中：重畫會打斷輸入，等選完再畫
   const fn = { home: viewHome, flow: viewFlow, recon: viewRecon, list: viewList, assets: viewAssets, data: viewData }[S.tab] || viewHome;
-  const html = !S.config && S.tab !== 'data' ? emptySetup()
-    : !S.res && S.tab !== 'data' ? `<div class="panel empty"><b>計算時發生錯誤</b><span class="sub">${esc(S.err || '')}</span></div>` : fn();
+  const html = authBanner() + (!S.config && S.tab !== 'data' ? emptySetup()
+    : !S.res && S.tab !== 'data' ? `<div class="panel empty"><b>計算時發生錯誤</b><span class="sub">${esc(S.err || '')}</span></div>` : fn());
   const key = viewKey();
   if (html === S.html && key === S.shown) return; // 內容沒變就不重畫
   const was = keepView(v), moved = key !== S.shown;
@@ -1494,7 +1532,7 @@ async function backupStockClaude(force) {
     const r = await S.db.putText('backup/stock-claude.json', text, `備份 Stock Claude：${mine.trades} 筆交易、${mine.events} 筆資金紀錄`, old => { kept = force === true ? null : E.stockBackupKeep(old, mine); return !!kept; });
     stockBackupKept = r === 'kept' ? kept : null;
     if (r !== 'kept') localStorage.setItem(SB_KEY, JSON.stringify({ rev: mine.rev, at: new Date().toISOString(), repo: dataRepo() }));
-    if (S.tab === 'assets' && S.res) render();
+    if (S.tab === 'assets' && S.res) calm('view', render);
   } catch (e) { /* 離線或失敗：下次打開再試，資產頁會寫「還沒備份」 */ }
   finally { stockBackupBusy = false; }
 }
@@ -1828,12 +1866,12 @@ function sheetQuick(pre = {}) {
   renderQuickCats(); renderReceiptBtn();
   if (pre.einv) $('#q-photo-box').innerHTML = `<div class="facts"><b>載具發票 ${esc(pre.einv.inv.slice(0, 2))}-${esc(pre.einv.inv.slice(2))}・${esc(pre.einv.seller)}</b><span class="sub">${esc(pre.einv.address || '')}</span>${einvItemsText(pre.einv, 99) ? `<span class="sub">${esc(einvItemsText(pre.einv, 99))}</span>` : ''}</div>`;
   for (const id of ['#q-cam', '#q-pick']) $(id).addEventListener('change', e => { handleQuickPhoto(e.target.files[0]); e.target.value = ''; });
-  const amt = $('#q-amt'); setTimeout(() => amt.focus(), 50);
+  $('#q-amt').focus({ preventScroll: true });
   $('#q-desc').addEventListener('change', () => guessReceipt());
-  $('#q-desc').addEventListener('change', e => { const hit = st.byDesc.get(e.target.value.trim()); if (hit) { if (!Q.main) { Q.main = hit.main; Q.sub = hit.sub; } if (!Q.touched && hit.account) Q.account = hit.account; if (!$('#q-amt').value) { const cur = qCur(); if (!cur) $('#q-amt').value = hit.gross ?? hit.amount; else if (hit.fx && hit.fx.cur === cur) $('#q-amt').value = hit.fx.amt; } renderFx(); renderQuickCats(); } });
+  $('#q-desc').addEventListener('change', e => { const hit = st.byDesc.get(e.target.value.trim()); if (hit) { if (!Q.main) { Q.main = hit.main; Q.sub = hit.sub; } if (!Q.touched && hit.account) Q.account = hit.account; if (!$('#q-amt').value) { const cur = qCur(); if (!cur) $('#q-amt').value = hit.gross ?? hit.amount; else if (hit.fx && hit.fx.cur === cur) $('#q-amt').value = hit.fx.amt; } renderFx(); calm('cats', renderQuickCats); } });
   $('#q-acct-sel').addEventListener('change', e => { Q.account = e.target.value; Q.touched = true; renderQuickCats(); });
   for (const id of ['#q-amt', '#q-desc', '#q-date']) $(id).addEventListener('input', () => { Q.sameOk = false; });
-  let ht; $('#q-amt').addEventListener('input', () => { renderFx(); clearTimeout(ht); ht = setTimeout(renderQuickCats, 250); });
+  let ht; $('#q-amt').addEventListener('input', () => { renderFx(); clearTimeout(ht); ht = setTimeout(() => { const b = $('#q-budget'); if (b) b.innerHTML = quickBudget(); }, 250); }); // 只換預算那一行：整排重畫的話，剛好在點分類的那一下會沒反應
   $('#q-date').addEventListener('change', e => { setQuickTrip(e.target.value, !!Q.cardKey); renderQuickCats(); });
   renderFx();
 }
@@ -1862,6 +1900,7 @@ function renderFx() {
   box.hidden = !foreign;
   const sl = document.querySelector('label[for="m-share"]'); if (sl) sl.textContent = foreign ? `我負擔金額（${Q.cur}）` : '我負擔金額';
 }
+const quickBudget = () => { const h = budgetHint(); return h ? `<div class="qrow"><span class="qlbl">預算</span><div class="chips">${h}</div></div>` : ''; };
 function renderQuickCats() {
   const st = Q.st; const box = $('#q-cats'); if (!box) return;
   const subs = Q.main ? [...new Set([...subOptions(Q.main), ...[...st.byDesc.values()].filter(a => a.main === Q.main && a.sub).map(a => a.sub)])] : [];
@@ -1887,7 +1926,7 @@ function renderQuickCats() {
     ${Q.trip ? `<div class="qrow"><span class="qlbl">旅行</span><div class="chips"><button type="button" class="chip" data-act="qtoff">改回算進${esc(Q.trip.name || '旅行')}</button></div></div>` : Q.tripSoon ? `<div class="qrow"><span class="qlbl">旅行</span><div class="chips"><button type="button" class="chip" data-act="qtripsoon">✈️ 算進${esc(Q.tripSoon.name || '旅行')}（出發前買的）</button></div></div>` : ''}
     <div class="qrow"><span class="qlbl">分類</span><div class="chips">${st.mains.map(m => `<button type="button" class="chip" data-act="qmain" data-v="${esc(m)}" aria-pressed="${Q.main === m}">${esc(m)}</button>`).join('')}</div></div>
     ${subs.length ? `<div class="qrow"><span class="qlbl">細項</span><div class="chips">${subs.map(m => `<button type="button" class="chip" data-act="qsub" data-v="${esc(m)}" aria-pressed="${Q.sub === m}">${esc(m)}</button>`).join('')}</div></div>` : ''}
-    ${budgetHint() ? `<div class="qrow"><span class="qlbl">預算</span><div class="chips">${budgetHint()}</div></div>` : ''}
+    <div id="q-budget">${quickBudget()}</div>
     <div class="qrow"><span class="qlbl">帳戶</span><div class="chips">${accts.map(m => `<button type="button" class="chip" data-act="qacct" data-v="${esc(m)}" aria-pressed="${Q.account === m}">${esc(m)}</button>`).join('')}<button type="button" class="chip" data-act="qacct" data-v="__other">其他…</button></div></div>`;
   guessReceipt();
 }
@@ -2109,9 +2148,10 @@ document.addEventListener('click', async e => {
     if (!cfg.owner || !cfg.repo || !cfg.token) { toast('三個欄位都要填'); return; }
     t.disabled = true; t.textContent = '連線中…';
     try { await new window.GitStore(cfg).checkAccess(); try { localStorage.setItem(GH_KEY, JSON.stringify(cfg)); } catch (_) { toast('瀏覽器不允許儲存設定'); return; } location.reload(); }
-    catch (err) { renderSetup(err.message); }
+    catch (err) { if (t.closest('.sheet')) sheetToken(err.message); else renderSetup(err.message); }
   }
-  else if (a === 'ghlogout') { const left = S.db ? S.db.pendingOps().length : 0; if (t.dataset.confirm) { try { localStorage.removeItem(GH_KEY); for (const k of Object.keys(localStorage)) if (k.startsWith('fin.c.')) localStorage.removeItem(k); } catch (_) {} location.reload(); } else { t.dataset.confirm = '1'; t.textContent = left ? `還有 ${left} 筆沒上傳，再登入同一個 repo 會補傳。確認登出？` : '確認登出？（資料仍在 GitHub）'; } }
+  else if (a === 'ghfix') sheetToken();
+  else if (a === 'ghlogout') { const left = S.db ? S.db.pendingOps().length : 0; if (t.dataset.confirm) { try { localStorage.removeItem(GH_KEY); if (S.db) await S.db.cache.clear(); } catch (_) {} location.reload(); } else { t.dataset.confirm = '1'; t.textContent = left ? `還有 ${left} 筆沒上傳，再登入同一個 repo 會補傳。確認登出？` : '確認登出？（資料仍在 GitHub）'; } }
   else if (a === 'syncnow') { await S.db.retry(); await S.db.refresh(); toast(S.syncState === 'synced' && !S.db.dirty.size ? '已同步' : '還沒同步成功：' + (S.syncDetail || STATUS_ZH[S.syncState] || '請稍後再試')); }
   else if (a === 'backup') {
     const blob = new Blob([JSON.stringify({ app: 'finance-ledger', exportedAt: new Date().toISOString(), docs: S.db.exportAll() })], { type: 'application/json' });
