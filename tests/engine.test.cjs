@@ -465,3 +465,11 @@ console.log('item split ok');
   assert.deepStrictEqual([g('CC00000004').status, g('CC00000004').suggest], ['待確認', 'M|d'], '金額接近、1 天內，挑金額最接近的');
 }
 console.log('einvoice index ok');
+// 載具 CSV 數量、單價空白：數量當 1、單價當 0（不是 0 個）
+{
+  const csv = '\uFEFF載具自訂名稱,發票日期,發票號碼,發票金額,發票狀態,折讓,賣方統一編號,賣方名稱,賣方地址,買方統編,消費明細_數量,消費明細_單價,消費明細_金額,消費明細_品名\n' +
+    '手機條碼,20300105,AA00000009,100,開立已確認,否,11111111,測試店,竹北,,,,100,豆漿\n';
+  const it = E.parseEinvoiceCSV('x.csv', csv).rows[0].items[0];
+  assert.deepStrictEqual([it.qty, it.price, it.amount], [1, 0, 100]);
+}
+console.log('einvoice blanks ok');

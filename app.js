@@ -13,7 +13,7 @@ if (GO) history.replaceState(null, '', location.pathname);
 // ---------------------------------------------------------------- helpers
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = (n, d = 0) => (n == null || isNaN(n)) ? '—' : Number(n).toLocaleString('zh-TW', { maximumFractionDigits: d, minimumFractionDigits: 0 });
+const fmt = (n, d = 0) => (n == null || isNaN(n)) ? '—' : (Number(n) || 0).toLocaleString('zh-TW', { maximumFractionDigits: d, minimumFractionDigits: 0 }).replace(/^-(0(\.0+)?)$/, '$1'); // -0 和四捨五入後的 -0 都顯示成 0
 const sgn = n => (n > 0 ? '+' : '') + fmt(n);
 const pct = n => (n == null || !isFinite(n)) ? '—' : (n * 100).toFixed(1) + '%';
 const wan = n => Math.abs(n) >= 10000 ? (n / 10000).toFixed(Math.abs(n) >= 100000 ? 0 : 1) + '萬' : fmt(n);
@@ -161,6 +161,27 @@ function render() {
   const fn = { home: viewHome, flow: viewFlow, recon: viewRecon, list: viewList, assets: viewAssets, data: viewData }[S.tab] || viewHome;
   v.innerHTML = fn();
   if (S.tab === 'home') bindChart();
+  if (S.tab === 'flow') scrollTableToMonth();
+}
+// 收支頁的 12 個月表格：捲到目前選的月份（第一欄固定，所以扣掉它的寬度）
+function scrollTableToMonth() {
+  const box = document.querySelector('#view .tablebox'), th = box && box.querySelector('th.cur'), first = box && box.querySelector('th');
+  if (!box || !th || !first) return;
+  const fw = first.offsetWidth, vis = box.clientWidth - fw; // 目前月份放在可見範圍偏右，左邊留前幾個月
+  box.scrollLeft = Math.max(0, th.offsetLeft - fw - (vis - th.offsetWidth) * 0.7);
+}
+// 右下角「＋」：往下捲或正在頁面上輸入時先藏起來，往上捲就出現（不擋住金額和輸入框）
+function fabShow(on) { const b = document.getElementById('fab'); if (b) b.classList.toggle('away', !on); }
+{
+  let lastY = window.scrollY;
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, dy = y - lastY;
+    if (Math.abs(dy) < 8) return;
+    if (!(document.activeElement && document.activeElement.matches && document.activeElement.matches('#view input, #view select, #view textarea'))) fabShow(dy < 0 || y < 80);
+    lastY = y;
+  }, { passive: true });
+  document.addEventListener('focusin', e => { if (e.target.closest && e.target.closest('#view') && e.target.matches('input, select, textarea')) fabShow(false); });
+  document.addEventListener('focusout', e => { if (e.target.closest && e.target.closest('#view')) setTimeout(() => { const a = document.activeElement; if (!(a && a.closest && a.closest('#view') && a.matches('input, select, textarea'))) fabShow(true); }, 0); });
 }
 function emptySetup() {
   return `<div class="panel empty"><b>資料 repo 是空的</b><span class="sub">找不到 state.json。如果你有備份 JSON，可以到「匯入」頁還原。</span><button class="btn" data-tab="data">前往匯入</button></div>`;
@@ -704,6 +725,11 @@ function viewFlow() {
 }
 
 // ---------------------------------------------------------------- RECON
+// 清單太長時只先顯示前幾筆，其餘收在「再看 N 筆」裡
+function capList(items, render, n = 5) {
+  if (items.length <= n + 2) return items.map(render).join('');
+  return items.slice(0, n).map(render).join('') + `<details class="more"><summary>再看 ${items.length - n} 筆</summary>${items.slice(n).map(render).join('')}</details>`;
+}
 function viewRecon() {
   const m = S.month, r = S.res, st = monthState(m);
   const pend = r.bank.filter(b => b.type === 'Pending' && b.dup === 0 && b.date >= (S.config.bankStart || '2026-08-01')).sort((a, b) => b.date.localeCompare(a.date));
@@ -733,9 +759,9 @@ function viewRecon() {
     ${sug.length ? `<div><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b>金額相同但有多個候選（${sug.length}）</b><button class="btn small primary" data-act="pairall">全部確認</button></div><div class="sub">系統依日期最接近先幫你配好，確認就好。</div>
       ${sug.map(x => `<div class="pair">${side('APP', x.app)}${side('信用卡', x.card, true)}<div class="acts"><button class="btn small primary" data-act="pairok" data-a="${esc(x.app.key)}" data-c="${esc(x.card.key)}">確認是同一筆</button><button class="btn small" data-act="pairpick" data-side="app" data-key="${esc(x.app.key)}">改配其他筆</button></div></div>`).join('')}</div>` : ''}
     ${appOnly.length ? `<div><b>APP 有、信用卡沒有（${appOnly.length}）</b><div class="sub">可能是金額記錯、記錯帳戶，或是上一期帳單的消費。</div>
-      ${appOnly.map(x => `<div class="pair">${side('APP', x.app)}<div class="side" style="align-content:center;display:flex;gap:6px;flex-wrap:wrap"><button class="btn small" data-act="pairpick" data-side="app" data-key="${esc(x.app.key)}">找對應的刷卡</button><button class="btn small" data-act="editrow" data-key="${esc(x.app.key)}">改帳戶</button></div></div>`).join('')}</div>` : ''}
+      ${capList(appOnly, x => `<div class="pair one">${side('APP', x.app)}<div class="acts"><button class="btn small" data-act="pairpick" data-side="app" data-key="${esc(x.app.key)}">找對應的刷卡</button><button class="btn small" data-act="editrow" data-key="${esc(x.app.key)}">改帳戶</button></div></div>`)}</div>` : ''}
     ${cardOnly.length ? `<div><b>信用卡有、APP 沒有（${cardOnly.length}）</b><div class="sub">漏記的消費請到「明細」補記；手續費、折抵可直接忽略。</div>
-      ${cardOnly.map(x => `<div class="pair">${side('信用卡', x.card, true)}<div class="side" style="align-content:center;display:flex;gap:6px;flex-wrap:wrap"><button class="btn small" data-act="pairpick" data-side="card" data-key="${esc(x.card.key)}">找 APP 紀錄</button><button class="btn small" data-act="cardadd" data-key="${esc(x.card.key)}">補記</button><button class="btn small" data-act="ignore" data-key="${esc(x.card.key)}">忽略</button></div></div>`).join('')}</div>` : ''}
+      ${capList(cardOnly, x => `<div class="pair one">${side('信用卡', x.card, true)}<div class="acts"><button class="btn small" data-act="pairpick" data-side="card" data-key="${esc(x.card.key)}">找 APP 紀錄</button><button class="btn small" data-act="cardadd" data-key="${esc(x.card.key)}">補記</button><button class="btn small" data-act="ignore" data-key="${esc(x.card.key)}">忽略</button></div></div>`)}</div>` : ''}
     ${st.card && !sug.length && !appOnly.length && !cardOnly.length ? '<div class="sub">這個月的信用卡都對上了。</div>' : ''}
     ${(() => { const man = rc.filter(x => x.status === '成功配對' && ['人工確認', '多筆合併'].includes(x.how)); return man.length ? `<details><summary>你手動配對的（${man.length}），配錯可以取消</summary><div class="list">${man.map(x => { const o = S.ovr.find(v => v.kind === 'cardmatch' && v.cardKey === x.card.key); return `<div class="row" style="cursor:default"><span><span class="t">${esc(x.card.merchant)} ${fmt(x.card.amount)}</span><span class="m">${x.apps.map(a => esc(a.desc || a.bill) + ' ' + fmt(a.gross ?? a.amount)).join(' ＋ ')}${x.amountDiff ? `<span class="pill ${x.adjusted ? 'acc' : 'warn'}">差 ${sgn(x.amountDiff)}${x.adjusted ? ' 已補' : ''}</span>` : ''}</span></span>${o ? `<button class="btn small" data-act="unpair" data-id="${esc(o._id)}">取消配對</button>` : ''}</div>`; }).join('')}</div></details>` : ''; })()}
   </section>
@@ -1545,7 +1571,7 @@ const a0 = el => el && el.dataset ? el.dataset.act : null;
 function goTab(k, dir) {
   if (!k || k === S.tab) return;
   S.tab = k; try { localStorage.setItem('fin.tab', k); } catch (_) {}
-  closeSheet(); render(); window.scrollTo({ top: 0 });
+  closeSheet(); render(); window.scrollTo({ top: 0 }); fabShow(true);
   const v = $('#view'); if (dir && v && v.animate) v.animate([{ transform: `translateX(${dir * 28}px)`, opacity: 0.35 }, { transform: 'none', opacity: 1 }], { duration: 180, easing: 'ease-out' });
 }
 function scrollsX(el) {

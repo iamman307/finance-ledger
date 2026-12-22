@@ -175,6 +175,12 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 @media (prefers-reduced-motion: no-preference) { .panel, .kpis { animation: rise .35s ease both; } @keyframes rise { from { transform: translateY(4px); opacity: .6; } to { transform: none; opacity: 1; } } }
 #fab { position: fixed; z-index: 40; right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); width: 58px; height: 58px; border-radius: 18px; border: 0; background: var(--accent); color: var(--sheet); box-shadow: var(--shadow); display: grid; place-items: center; cursor: pointer; }
 #fab svg { width: 26px; height: 26px; }
+#fab { transition: transform .2s ease, opacity .2s ease; }
+#fab.away { transform: translateY(calc(100% + 110px)); opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { #fab { transition: none; } }
+.pair.one { grid-template-columns: 1fr; gap: 6px; padding: 9px 0; }
+.pair.one .side .k { display: none; } /* 標題已經寫了 APP／信用卡 */
+details.more > summary { padding: 10px 0 2px; color: var(--accent); cursor: pointer; font-size: 14px; }
 #fab[data-state="offline"], #fab[data-state="error"] { background: var(--warn); }
 @media (max-width: 759px) { #fab { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); } }
 .qamt { display: flex; align-items: baseline; gap: 8px; border-bottom: 2px solid var(--accent); padding: 4px 2px; }
@@ -236,8 +242,8 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 <div id="sheet-root"></div>
 <div id="toast-root"></div>
 
-<script src="./engine.js?v=1.24.3"></script>
-<script src="./store.js?v=1.24.3"></script>
-<script src="./app.js?v=1.24.3"></script>
+<script src="./engine.js?v=1.24.4"></script>
+<script src="./store.js?v=1.24.4"></script>
+<script src="./app.js?v=1.24.4"></script>
 </body>
 </html>
