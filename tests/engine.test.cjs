@@ -526,3 +526,14 @@ console.log('bugfix round 2026-12 ok');
   assert.strictEqual(why(mk(12), mk(7, { at: '2030-02-01T00:00:00+08:00' })), null); assert.strictEqual(why(mk(4), mk(1, { at: '2030-02-01T00:00:00+08:00' })), null, '本來就沒幾筆的不擋');
 }
 console.log('stock backup ok');
+
+// ---- 從描述猜分類
+{
+  const row = (desc, main, sub, date = '2030-05-01') => ({ desc, main, sub, date });
+  const m = E.catModel([row('午餐 滷肉飯', '餐飲', '正餐'), row('雞腿飯', '餐飲', '正餐'), row('無糖綠茶', '餐飲', '飲料'), row('Uber 飲料', '餐飲', '飲料'), row('機車加油', '交通與車輛', '油資'), row('加油 95', '交通與車輛', '油資'), row('衛生紙', '日常生活', '日用品'), row('牙膏 衛生紙', '日常生活', '日用品')]);
+  const g = d => { const x = E.guessCat(m, d, '2030-05-10'); return x && [x.main, x.sub]; };
+  assert.deepStrictEqual(g('豬扒飯'), ['餐飲', '正餐'], '沒記過也能從「飯」猜'); assert.deepStrictEqual(g('加油'), ['交通與車輛', '油資']); assert.deepStrictEqual(g('ｕｂｅｒ 飲料'), ['餐飲', '飲料'], '全形也認得');
+  assert.deepStrictEqual(g('衛生紙×3'), ['日常生活', '日用品']); assert.strictEqual(g('電影票'), null, '完全沒線索就不猜'); assert.strictEqual(g(''), null); assert.strictEqual(E.guessCat(E.catModel([]), '飯', '2030-05-10'), null);
+  const moved = E.catModel([row('月費', '日常生活', null, '2028-01-01'), row('月費', '日常生活', null, '2028-02-01'), row('月費', '數位生產力', '軟體/訂閱', '2030-05-01')]); assert.strictEqual(E.guessCat(moved, '月費', '2030-05-10').main, '數位生產力', '改過分類的話，以最近的為準');
+}
+console.log('guess category ok');

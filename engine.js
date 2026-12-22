@@ -1174,6 +1174,48 @@
       excluded: { trip: sum(trip), tripN: trip.length, payroll: sum(payroll), payrollN: payroll.length, otherIncome: sum(otherIncome), otherIncomeRows: otherIncome } };
   };
 
+  // ------------------------------------------------------------ 從描述猜分類
+  // 拿以前記過的帳比字：完整的詞、兩個字一組、最後一個字（飯、麵、茶…）。越少見的字越有參考價值，越近期的帳分量越重。
+  // 只是先幫忙選好，畫面會標「猜的」；把握不夠就不猜。
+  const halfWidth = s => txt(s).toLowerCase().replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  function descFeatures(desc) {
+    const f = new Map(), add = (k, w) => f.set(k, Math.max(f.get(k) || 0, w));
+    for (const run of halfWidth(desc).match(/[a-z]{2,}|[\u4e00-\u9fff]+/g) || []) {
+      if (/[a-z]/.test(run)) { add('w:' + run, 2); continue; }
+      if (run.length >= 2) add('t:' + run, 3);
+      for (let i = 0; i + 1 < run.length; i++) add('b:' + run.slice(i, i + 2), 1);
+      add('l:' + run.slice(-1), 0.6);
+    }
+    return f;
+  }
+  // rows：[{desc, date, main, sub}]，先整理成索引，打字時才不會卡
+  E.catModel = function (rows) {
+    const list = [], idx = new Map(), exact = new Map();
+    for (const r of rows) {
+      const d = halfWidth(r.desc).trim(); if (!d || !r.main) continue;
+      const i = list.push({ main: r.main, sub: r.sub || '', day: Date.parse(r.date) / 864e5 }) - 1;
+      if (!exact.has(d)) exact.set(d, []); exact.get(d).push(i);
+      for (const k of descFeatures(d).keys()) { if (!idx.has(k)) idx.set(k, []); idx.get(k).push(i); }
+    }
+    return { list, idx, exact };
+  };
+  // 回傳 {main, sub（不確定就 null）, conf} 或 null
+  E.guessCat = function (model, desc, today) {
+    const d = halfWidth(desc).trim(); if (!d || !model || !model.list.length) return null;
+    const N = model.list.length, score = new Map();
+    for (const [k, w] of descFeatures(d)) { const hit = model.idx.get(k); if (hit) { const v = w * Math.log(1 + N / hit.length); for (const i of hit) score.set(i, (score.get(i) || 0) + v); } }
+    for (const i of model.exact.get(d) || []) score.set(i, 60); // 一模一樣的描述最準
+    const now = Date.parse(today) / 864e5, mains = new Map(), subs = new Map(); let total = 0;
+    for (const [i, raw] of score) {
+      const r = model.list[i], v = raw * raw * Math.pow(0.5, Math.max(0, now - r.day) / 120);
+      mains.set(r.main, (mains.get(r.main) || 0) + v); const s = r.main + '|' + r.sub; subs.set(s, (subs.get(s) || 0) + v); total += v;
+    }
+    const top = m => [...m].sort((a, b) => b[1] - a[1])[0];
+    const best = top(mains); if (!best || best[1] / total < 0.65) return null;
+    const s = top(new Map([...subs].filter(([k]) => k.startsWith(best[0] + '|'))));
+    return { main: best[0], sub: s[1] / best[1] >= 0.6 ? s[0].slice(best[0].length + 1) || null : null, conf: best[1] / total };
+  };
+
   // ------------------------------------------------------------ 可能記錯的紀錄（同日同金額同描述、金額跟平常差很多、沒有描述）
   E.auditMonth = function (ledger, m, ovr) {
     const okKeys = new Set((ovr || []).filter(o => o.kind === 'auditok').map(o => o.key));
