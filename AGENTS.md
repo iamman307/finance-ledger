@@ -22,6 +22,7 @@
    node tests/engine.test.cjs
    node tests/store.test.cjs
    node tests/bump.test.cjs
+   node tests/xlsx.test.cjs
    node --check engine.js && node --check store.js && node --check app.js
    ```
    開 PR 前可以跑 `node scripts/bump.cjs --check`：確認版本號一致、CHANGELOG 最上面是這個版本而且不是空的，再跑一次全部測試。
@@ -29,6 +30,7 @@
 4. **PR 描述**：Before／After／How，加上測試結果。資料結構有變（新欄位、新的 ovr kind）要在描述裡寫清楚。
 
 ## 程式慣例
+- 讀 Excel 用 `E.readXlsx(buffer)`（只支援 .xlsx、只拿原始值，日期是序號）。不要再加外部的 Excel 套件；要支援新格式就改這裡並在 `tests/xlsx.test.cjs` 補例子。
 - 外幣金額字串一律用 `E.fxAmount(字串, 幣別)` 讀（越南盾／日幣／韓元的 `450.000` 是 450,000）；幣別符號用 `E.curSym`、名稱用 `E.CUR_NAME`。
 - 旅行設定一律用 `E.tripList(config)`／`E.tripById`，不要直接讀 `config.main.trip`（舊欄位）。
 - 照片佇列走 `store.js` 的 photoq（IndexedDB）；`queuePhoto` 是 async，回傳有沒有存進裝置。

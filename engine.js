@@ -117,6 +117,96 @@
 
   // ------------------------------------------------------------ parsers
   // rows: 2D array (sheet_to_json header:1, raw:true)
+  // ------------------------------------------------------------ 讀 Excel（.xlsx）
+  // 回傳 [[工作表名稱, [[第一列的每一格], …]], …]，只要原始值：數字（日期是 Excel 的序號）、文字、是非；空格和錯誤是 null，
+  // 公式取存檔時算好的結果。.xlsx 就是一包壓縮的 XML，用瀏覽器內建的解壓縮來讀，不用另外的元件（1.30.0 以前用 SheetJS 0.18.5，有已知漏洞）。
+  const XLSX_MAX = 80e6; // 解壓縮後的上限，避免壞掉或惡意的檔案吃光記憶體
+  function zipIndex(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), at = new Map();
+    if (u8.length > 8 && dv.getUint32(0) === 0xD0CF11E0) { // 舊格式的容器：有密碼的 .xlsx 或以前的 .xls
+      const name = [...'EncryptedPackage'].flatMap(c => [c.charCodeAt(0), 0]);
+      for (let i = 512; i + name.length < u8.length; i += 128) if (name.every((b, k) => u8[i + k] === b)) throw new Error('檔案有密碼保護，請在 Excel 移除密碼後另存再匯入');
+      throw new Error('這是舊版的 .xls，請在 Excel 另存成 .xlsx 再匯入');
+    }
+    let e = u8.length - 22; const stop = Math.max(0, e - 65535);
+    while (e >= stop && dv.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < stop) throw new Error('這不是 Excel 的 .xlsx 檔，或檔案不完整');
+    let p = dv.getUint32(e + 16, true);
+    for (let i = dv.getUint16(e + 10, true); i > 0; i--) {
+      if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) throw new Error('檔案不完整，請重新下載或另存一次');
+      const nl = dv.getUint16(p + 28, true), name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl)).replace(/\\/g, '/').replace(/^\//, '');
+      if (!at.has(name.toLowerCase())) at.set(name.toLowerCase(), { method: dv.getUint16(p + 10, true), size: dv.getUint32(p + 20, true), off: dv.getUint32(p + 42, true) });
+      p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    return { u8, dv, at, left: XLSX_MAX };
+  }
+  async function zipText(z, path) {
+    const f = z.at.get(path.toLowerCase()); if (!f) return null;
+    const start = f.off + 30 + z.dv.getUint16(f.off + 26, true) + z.dv.getUint16(f.off + 28, true), data = z.u8.subarray(start, start + f.size);
+    let out = data;
+    if (f.method === 8) {
+      const rd = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(), parts = []; let n = 0;
+      for (;;) { const { done, value } = await rd.read(); if (done) break; n += value.length; if (n > z.left) { rd.cancel().catch(() => {}); throw new Error('檔案太大，沒有匯入'); } parts.push(value); }
+      out = new Uint8Array(n); n = 0; for (const x of parts) { out.set(x, n); n += x.length; }
+    } else if (f.method !== 0) throw new Error('不支援這個檔案的壓縮方式，請在 Excel 另存一次再匯入');
+    z.left -= out.length; if (z.left < 0) throw new Error('檔案太大，沒有匯入');
+    const enc = out[0] === 0xFF && out[1] === 0xFE ? 'utf-16le' : out[0] === 0xFE && out[1] === 0xFF ? 'utf-16be' : 'utf-8';
+    return new TextDecoder(enc).decode(out);
+  }
+  const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const xmlText = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>|&(?:#(\d+)|#[xX]([\da-fA-F]+)|(\w+));/g, (m, cd, dec, hex, name) => {
+    if (cd != null) return cd; const c = dec ? +dec : hex ? parseInt(hex, 16) : null; if (c != null) return c <= 0x10FFFF ? String.fromCodePoint(c) : ''; return Object.hasOwn(XML_ENT, name) ? XML_ENT[name] : m;
+  }).replace(/_x([\da-fA-F]{4})_/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
+  // 標籤的屬性。用 Map：檔案裡的名字不會動到物件本身的東西
+  const xmlAttrs = s => { const o = new Map(); for (const m of s.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) { o.set(m[1], xmlText(m[2] ?? m[3])); o.set(m[1].replace(/^.*:/, ''), xmlText(m[2] ?? m[3])); } return o; };
+  const xmlTags = (xml, name) => xml.matchAll(new RegExp(`<(?:\\w+:)?${name}(?=[\\s/>])([^>]*?)(?:/>|>([\\s\\S]*?)</(?:\\w+:)?${name}\\s*>)`, 'g'));
+  // 一段文字：<t> 接起來；<rPh> 是日文注音，不要
+  const xmlRich = s => { let out = ''; for (const m of xmlTags(s.replace(/<(?:\w+:)?rPh[\s>][\s\S]*?<\/(?:\w+:)?rPh\s*>/g, ''), 't')) out += xmlText(m[2] || ''); return out; };
+  const colOf = ref => { let c = 0; for (const ch of ref) { const k = ch.charCodeAt(0) & 31; if (ch < 'A') break; c = c * 26 + k; } return c - 1; };
+  function sheetRows(xml, strings) {
+    const body = /<(?:\w+:)?sheetData(?=[\s>])[^>]*>([\s\S]*?)<\/(?:\w+:)?sheetData\s*>/.exec(xml), dim = /<(?:\w+:)?dimension\s[^>]*?ref=["']([A-Z]+)(\d+):/.exec(xml); // 只寫一格（A1）的範圍不可信，用實際有內容的格子算
+    const cells = []; let r = -1, r0 = dim ? +dim[2] - 1 : Infinity, c0 = dim ? colOf(dim[1]) : Infinity, r1 = -1, c1 = -1;
+    for (const row of body ? xmlTags(body[1], 'row') : []) {
+      const rn = +(xmlAttrs(row[1]).get('r') || 0); r = rn > 0 ? rn - 1 : r + 1; let c = -1;
+      for (const cell of xmlTags(row[2] || '', 'c')) {
+        const a = xmlAttrs(cell[1]), ref = a.get('r'), t = a.get('t') || 'n', inner = cell[2] || '', raw = /<(?:\w+:)?v(?=[\s>])[^>]*>([\s\S]*?)<\/(?:\w+:)?v\s*>/.exec(inner); c = ref ? colOf(ref) : c + 1;
+        let v = raw ? xmlText(raw[1]) : null;
+        if (t === 's') v = v == null ? null : strings[parseInt(v, 10)] ?? null;
+        else if (t === 'str') v = v ?? '';
+        else if (t === 'inlineStr') { const is = xmlTags(inner, 'is').next().value; v = is ? xmlRich(is[2] || '') : ''; }
+        else if (t === 'b') v = v == null ? null : v === '1' || v === 'true';
+        else if (t === 'd') { const ms = v ? Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(v) ? v : v + (v.includes('T') ? 'Z' : 'T00:00:00Z')) : NaN; v = isNaN(ms) ? null : ms / 864e5 + 25569; }
+        else if (t === 'n') { v = v == null || v.trim() === '' ? null : parseFloat(v); if (v != null && isNaN(v)) v = null; }
+        else v = null; // e：#N/A 這類錯誤
+        if (v == null) continue;
+        if (r > 1048575 || c > 16383 || c < 0) throw new Error('檔案內容不對，請在 Excel 另存一次再匯入');
+        cells.push([r, c, v]); r0 = Math.min(r0, r); c0 = Math.min(c0, c); r1 = Math.max(r1, r); c1 = Math.max(c1, c);
+      }
+    }
+    if (!cells.length) return [];
+    if ((r1 - r0 + 1) * (c1 - c0 + 1) > 5e6) throw new Error('表格太大，沒有匯入');
+    const rows = Array.from({ length: r1 - r0 + 1 }, () => new Array(c1 - c0 + 1).fill(null));
+    for (const [y, x, v] of cells) rows[y - r0][x - c0] = v;
+    return rows;
+  }
+  E.readXlsx = async function (buf) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('這個瀏覽器太舊，請更新 Chrome 再匯入');
+    const z = zipIndex(buf);
+    const rels = async (path, dir) => { const m = new Map(); for (const [, a] of ((await zipText(z, path)) || '').matchAll(/<(?:\w+:)?Relationship\s([^>]*)>/g)) { const x = xmlAttrs(a), t = x.get('Target') || ''; m.set(x.get('Id'), { type: (x.get('Type') || '').split('/').pop(), path: (t.startsWith('/') ? t.slice(1) : dir + t).split('/').reduce((o, k) => (k === '..' ? o.slice(0, -1) : k === '.' ? o : [...o, k]), []).join('/') }); } return m; };
+    const wbPath = ([...(await rels('_rels/.rels', '')).values()].find(x => x.type === 'officeDocument') || { path: 'xl/workbook.xml' }).path, wb = await zipText(z, wbPath);
+    if (wb == null) throw new Error('這不是 Excel 的 .xlsx 檔');
+    const dir = wbPath.slice(0, wbPath.lastIndexOf('/') + 1), rel = await rels(dir + '_rels/' + wbPath.slice(dir.length) + '.rels', dir);
+    const sst = [...rel.values()].find(x => x.type === 'sharedStrings'), strings = [];
+    for (const m of xmlTags((sst && await zipText(z, sst.path)) || '', 'si')) strings.push(xmlRich(m[2] || ''));
+    const out = [];
+    for (const [, a] of wb.matchAll(/<(?:\w+:)?sheet\s([^>]*)>/g)) {
+      const x = xmlAttrs(a), f = rel.get(x.get('r:id') || x.get('id')); if (!f || f.type !== 'worksheet') continue; // 圖表頁沒有格子
+      const xml = await zipText(z, f.path); out.push([x.get('name') || '', xml == null ? [] : sheetRows(xml, strings)]);
+    }
+    if (!out.length) throw new Error('這個 Excel 檔裡沒有工作表');
+    return out;
+  };
+
   E.parseApp = function (fileName, rows) {
     const base = fileName.replace(/\.xlsx?$/i, '');
     const problems = [];
