@@ -595,4 +595,30 @@ console.log('guess category ok');
   assert.deepStrictEqual(E.catShift(L, '2030-03').餐飲, { cur: 12100, avg: 150, diff: 11950 }); assert.strictEqual(E.catShift(L, '2030-02'), null, '前面只有一個月有帳，不比');
 }
 console.log('history, text & compare ok');
+{ // 載具發票：標了無發票、刷卡折一兩塊、拆單、合併、整家略過、差一點的原因
+  const cfg = { bankStart: '2030-01-01', detailMap: [['餐飲', '正餐'], ['餐飲', '食材'], ['日常生活', '日用品']].map(([main, sub]) => ({ main, sub, essential: '必要', fixed: '變動' })), appMap: [], bankTypes: {}, textRules: [], cpRules: [], bankOverrides: [], specialRules: [], splits: [], ownAccounts: [], cardAccount: '玉山 unicard' };
+  let n = 0; const M = (date, amount, desc, o = {}) => ({ id: 'm' + ++n, date, amount, desc, main: '餐飲', sub: '正餐', account: '現金', txType: 'Expense', life: 1, receipt: 'carrier', ...o });
+  const V = (inv, date, total, store, items = [], o = {}) => ({ inv, date, total, store, seller: store + '股份有限公司', sellerId: store, status: '開立已確認', items: items.map(([name, amount]) => ({ name, amount })), ...o });
+  const run = (manual, rows, ovr = [], extra = []) => { const r = E.compute({ files: [{ kind: 'einvoice', file: 'x', from: '2030-05-01', to: '2030-05-31', rows }, ...extra], config: cfg, ovr, manual }); return Object.fromEntries(r.einv.map(x => [x.inv, x])); };
+  const d = '2030-05-10';
+  { const m = [M(d, 1500, '假鐵鍋飯', { receipt: 'none' }), M(d, 1530, '假香皂'), M(d, 100, '別的東西', { receipt: 'none' })]; const r = run(m, [V('A', d, 1500, '極品鐵鍋飯'), V('B', d, 100, '某某超商')]);
+    assert.deepStrictEqual([r.A.status, r.A.match, r.A.how], ['已對上', 'M|' + m[0].id, '金額和店名相同']); assert.strictEqual(r.B.status, '帳上找不到', '只有金額一樣、店名對不上：可能是另一筆漏記，不能自動對掉'); }
+  { const m = [M('2030-05-12', 800, '蝦蝦購物 襪子+毛巾', { receipt: 'none' })]; const r = run(m, [V('A', d, 350, '蝦蝦購物'), V('B', d, 450, '蝦蝦購物'), V('C', d, 60, '蝦蝦購物')].slice(0, 2)); assert.deepStrictEqual([r.A.match, r.B.match, r.A.how], ['M|' + m[0].id, 'M|' + m[0].id, '2 張合起來相同']); }
+  { const m = [M(d, 500, '全全超市 食材', { sub: '食材' }), M(d, 230, '全全超市 抹布', { main: '日常生活', sub: '日用品' }), M(d, 88, '全全超市 茶')]; const r = run(m, [V('A', d, 730, '全全超市')]); assert.deepStrictEqual([r.A.status, r.A.match, r.A.also, r.A.how], ['已對上', 'M|' + m[0].id, ['M|' + m[1].id], '2 筆帳合起來相同']); }
+  { const m = [M(d, 630, '全全超市食材'), M('2030-05-20', 200, '假早餐')]; const r = run(m, [V('A', d, 730, '全全超市'), V('F', '2030-05-20', 50, '外送平台', [['外送費 xx', 30], ['平台費', 20]])]);
+    assert.deepStrictEqual([r.A.status, r.A.suggest, r.A.why, r.A.fixable], ['待確認', 'M|' + m[0].id, '只差一個數字，可能打錯', true]); assert.deepStrictEqual([r.F.status, r.F.suggest, r.F.fixable], ['待確認', 'M|' + m[1].id, false]); assert.ok(/外送費/.test(r.F.why)); }
+  { const rows = [V('A', d, 40, '假交易所', [['交易處理費', 40]]), V('B', d, 90, '假交易所')], skip = { _id: 'k', kind: 'einvskip', sellerId: '假交易所' }; const a = run([], rows), b = run([M(d, 90, '假交易所')], rows, [skip, { _id: 'e', kind: 'einv', inv: 'B', action: 'link', key: 'M|m' + (n) }]);
+    assert.deepStrictEqual([a.A.status, a.B.status], ['帳上找不到', '帳上找不到']); assert.deepStrictEqual([b.A.status, b.A.skipped], ['已忽略', true]); assert.strictEqual(b.B.status, '已對上', '手動對過的不受整家略過影響'); }
+  { const card = { kind: 'card', bank: '玉山', file: '2030-06_玉山unicard.xlsx', month: '2030-06', statementTotal: 58, rows: [{ date: d, post: d, merchant: '假超商', amount: 58, origCur: 'TWD', origAmt: 58, last4: '0000', section: 'purchase', flag: '', installment: null, kind: 'purchase' }] };
+    const m = [M(d, 60, '假飯糰', { account: '玉山 unicard' })], pre = E.compute({ files: [card], config: cfg, ovr: [], manual: m }); const r = run(m, [V('A', d, 58, '某某超商')], [{ _id: 'p', kind: 'cardmatch', appKeys: ['M|' + m[0].id], cardKey: pre.card[0].key, adjust: true }], [card]); assert.deepStrictEqual([r.A.status, r.A.how], ['已對上', '跟刷卡帳單的金額相同']); }
+}
+{ // 資料健檢
+  const at = s => `2030-05-10T04:00:${s}.000Z`, m = (id, o) => ({ id, date: '2030-05-10', amount: 100, desc: '假午餐', account: '現金', main: '餐飲', createdAt: at('00'), ...o });
+  const debt = { name: '假手機', principal: 6000, n: 3, start: '2030-05', type: '0%分期' }, cfg = { detailMap: [{ main: '餐飲', sub: '正餐' }], debts: [debt, { ...debt, principal: 7000 }, { ...debt }] };
+  const man = [m('a'), m('b', { createdAt: at('03') }), m('c', { desc: '假晚餐' }), m('d', { desc: '假晚餐', createdAt: '2030-05-10T09:00:00.000Z' }), m('e', { desc: '整批' }), m('f', { desc: '整批' }), { _id: 'g', photos: ['photos/x.jpg'] }, m('h', { main: '交通啊' }), m('i', { main: '收入', txType: 'Income' })];
+  const r = E.healthCheck(cfg, man, [], { receivables: [{ key: 'r', desc: '門票', open: -50 }, { key: 's', desc: '水', open: 0 }] });
+  assert.deepStrictEqual(r.map(x => [x.kind, x.id ?? x.index ?? x.key]), [['shell', 'g'], ['debt', 2], ['double', 'b'], ['over', 'r'], ['cat', 'h']]); assert.ok(/只剩 1 張照片/.test(r[0].text) && /隔 3 秒/.test(r[2].text));
+  assert.deepStrictEqual(E.healthCheck({}, [m('a')], [], {}), []);
+}
+console.log('einvoice & health ok');
 console.log('settle & fixed ok');

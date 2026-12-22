@@ -956,6 +956,7 @@
     for (const f of files.filter(f => f.kind === 'einvoice').sort((a, b) => String(a.importedAt || a.file).localeCompare(String(b.importedAt || b.file))))
       for (const x of f.rows || []) einvByNo.set(x.inv, x);
     const einvOvr = new Map(ovr.filter(o => o.kind === 'einv').map(o => [o.inv, o]));
+    const skipSeller = new Set(ovr.filter(o => o.kind === 'einvskip').map(o => String(o.sellerId))); // 整家略過（例如交易所的手續費發票）
     const einv = [];
     const usedEinv = new Set();
     const poolAll = ledger.filter(r => r.type === 'Expense' && r.include === 1 && ['APP', 'MANUAL', 'BANK'].includes(r.src));
@@ -964,12 +965,17 @@
     const byInvManual = new Map(poolAll.filter(r => r.src === 'MANUAL' && r.inv).map(r => [r.inv, r]));
     const srcRank = { MANUAL: 0, APP: 1, BANK: 2 };
     const einvAmt = r => r.gross ?? r.amount;
+    // 刷卡時折了一兩塊的，帳上記原價、帳單是實際金額：兩個都可以拿來對發票
+    const paidBy1 = new Map(); for (const x of recon) if (x.status === '成功配對' && x.card && (x.apps || []).length === 1) paidBy1.set(x.apps[0].key, x.card.amount);
+    const amtsOf = r => { const a = einvAmt(r), p = paidBy1.get(r.key); return p != null && Math.abs(p - a) >= 0.5 ? [a, p] : [a]; };
+    const hitAmt = (r, total) => amtsOf(r).findIndex(a => Math.abs(a - total) < 0.5); // 0＝帳上金額、1＝帳單金額、-1＝都不是
     const live = [...einvByNo.values()].sort((a, b) => a.date.localeCompare(b.date)).map(x => {
       const o = einvOvr.get(x.inv);
       const item = { ...x, match: null, suggest: null, status: '帳上找不到', dayGap: null };
       if (/作廢/.test(x.status)) item.status = '已作廢';
       else if (!(x.total > 0)) item.status = '金額為 0';
       else if (o && o.action === 'ignore') item.status = '已忽略';
+      else if (!(o && o.action === 'link') && skipSeller.has(String(x.sellerId))) { item.status = '已忽略'; item.skipped = true; }
       einv.push(item); return item;
     }).filter(i => i.status === '帳上找不到');
     // 效能：帳和發票都先換成「第幾天」，帳依金額（元）和日期建索引，不用每張發票掃一次整個帳
@@ -978,10 +984,12 @@
     const poolIdx = new Map(pool.map((r, i) => [r, i]));
     const byYuan = new Map(), byDay = new Map();
     for (const r of pool) {
-      const y = Math.round(einvAmt(r)); if (!byYuan.has(y)) byYuan.set(y, []); byYuan.get(y).push(r);
+      for (const y of new Set(amtsOf(r).map(Math.round))) { if (!byYuan.has(y)) byYuan.set(y, []); byYuan.get(y).push(r); }
       const d = dn(r.date); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r);
     }
-    const near = (map, c, w) => { const out = []; for (let k = c - w; k <= c + w; k++) { const l = map.get(k); if (l) out.push(...l); } return out.sort((a, b) => poolIdx.get(a) - poolIdx.get(b)); };
+    const allByDay = new Map(); for (const r of poolAll) { const d = dn(r.date); if (!allByDay.has(d)) allByDay.set(d, []); allByDay.get(d).push(r); }
+    const days = (from, to) => { const out = []; for (let k = from; k <= to; k++) { const l = allByDay.get(k); if (l) out.push(...l); } return out; };
+    const near = (map, c, w) => { const out = []; for (let k = c - w; k <= c + w; k++) { const l = map.get(k); if (l) out.push(...l); } return [...new Set(out)].sort((a, b) => poolIdx.get(a) - poolIdx.get(b)); };
     const poolByKey = new Map(); for (const r of poolAll) if (!poolByKey.has(r.key)) poolByKey.set(r.key, r);
     const take = (item, hit, how) => { usedEinv.add(hit.key); item.match = hit.key; item.status = '已對上'; item.how = how; item.dayGap = dayDiff(hit.date, item.date); hit.store = item.store; hit.einv = item.inv; };
     // 1) 手動連結、同一張發票號碼
@@ -996,21 +1004,54 @@
       for (const item of live) {
         if (item.match) continue;
         const di = dn(item.date);
-        const cands = near(byYuan, Math.round(item.total), 1).filter(r => !usedEinv.has(r.key) && Math.abs(einvAmt(r) - item.total) < 0.5 && Math.abs(dn(r.date) - di) <= win);
+        const cands = near(byYuan, Math.round(item.total), 1).filter(r => !usedEinv.has(r.key) && hitAmt(r, item.total) >= 0 && Math.abs(dn(r.date) - di) <= win);
         if (uniqueOnly && cands.length !== 1) continue;
-        cands.sort((a, b) => Math.abs(dn(a.date) - di) - Math.abs(dn(b.date) - di) || srcRank[a.src] - srcRank[b.src]);
-        if (cands[0]) take(item, cands[0], win === 2 ? '金額日期相同' : '金額相同');
+        cands.sort((a, b) => hitAmt(a, item.total) - hitAmt(b, item.total) || Math.abs(dn(a.date) - di) - Math.abs(dn(b.date) - di) || srcRank[a.src] - srcRank[b.src]);
+        if (cands[0]) take(item, cands[0], hitAmt(cands[0], item.total) === 1 ? '跟刷卡帳單的金額相同' : win === 2 ? '金額日期相同' : '金額相同');
+      }
+      if (uniqueOnly) break;
+      // 標了「無發票／紙本」但雲端其實有：同金額、2 天內、店名也對得上才算（只有金額一樣的話，可能是另一筆漏記）
+      for (const item of live) {
+        if (item.match) continue;
+        const cands = days(dn(item.date) - 2, dn(item.date) + 2).filter(r => (r.receipt === 'none' || r.receipt === 'paper') && !usedEinv.has(r.key) && hitAmt(r, item.total) >= 0 && sameShop(r, item));
+        cands.sort((a, b) => Math.abs(dn(a.date) - dn(item.date)) - Math.abs(dn(b.date) - dn(item.date)));
+        if (cands[0]) take(item, cands[0], '金額和店名相同');
+      }
+      // 一筆帳拆成好幾張發票（網購分開出貨）：同一家、前後 1 天的發票加起來剛好等於一筆帳
+      const bySeller = new Map(); for (const item of live) if (!item.match) { const k = String(item.sellerId); if (!bySeller.has(k)) bySeller.set(k, []); bySeller.get(k).push(item); }
+      for (const l of bySeller.values()) for (const first of l) {
+        const g = l.filter(x => !x.match && dn(x.date) - dn(first.date) >= 0 && dn(x.date) - dn(first.date) <= 1); if (first.match || g.length < 2 || g.length > 6) continue;
+        const sum = g.reduce((a, x) => a + x.total, 0), cands = days(dn(first.date) - 1, dn(first.date) + 7).filter(r => !usedEinv.has(r.key) && hitAmt(r, sum) >= 0 && sameShop(r, first));
+        if (cands.length === 1) for (const x of g) take(x, cands[0], `${g.length} 張合起來相同`);
+      }
+      // 一張發票拆成好幾筆帳（同一張收據分成食材、日用品）：當天店名都對得上的 2～4 筆，加起來剛好等於發票，而且只有一種組合
+      for (const item of live) {
+        if (item.match) continue;
+        const l = days(dn(item.date), dn(item.date)).filter(r => !usedEinv.has(r.key) && einvAmt(r) > 0 && einvAmt(r) < item.total && sameShop(r, { store: item.store, seller: item.seller })); if (l.length < 2 || l.length > 10) continue;
+        const sets = []; for (let b = 1; b < 1 << l.length && sets.length < 2; b++) { const pick = l.filter((_, i) => b >> i & 1); if (pick.length >= 2 && pick.length <= 4 && Math.abs(pick.reduce((a, r) => a + einvAmt(r), 0) - item.total) < 0.5) sets.push(pick); }
+        if (sets.length === 1) { for (const r of sets[0].slice(1)) { usedEinv.add(r.key); r.store = item.store; r.einv = item.inv; } take(item, sets[0][0], `${sets[0].length} 筆帳合起來相同`); item.also = sets[0].slice(1).map(r => r.key); }
       }
     }
-    // 4) 金額接近（差 5% 以內或 20 元內）、日期差 1 天內：列為待確認
+    // 4) 差一點的列為待確認，附上可能的原因。店名對得上的放寬到差 150 元或 25%
+    const fee = item => (item.items || []).length > 0 && item.items.every(i => !(i.amount > 0) || /外送費|平台費|服務費|運費/.test(i.name));
+    const oneDigit = (a, b) => { const x = String(Math.round(a)), y = String(Math.round(b)); return x.length === y.length && x.length >= 3 && [...x].filter((c, i) => c !== y[i]).length === 1; };
     for (const item of live) {
       if (item.match) continue;
       const o = einvOvr.get(item.inv);
       const rejected = new Set(o && o.action === 'nosuggest' ? o.keys || [] : []);
-      const di = dn(item.date);
-      const cands = near(byDay, di, 1).filter(r => !usedEinv.has(r.key) && !rejected.has(r.key) && Math.abs(einvAmt(r) - item.total) <= Math.max(20, item.total * 0.05));
-      cands.sort((a, b) => Math.abs(einvAmt(a) - item.total) - Math.abs(einvAmt(b) - item.total) || Math.abs(dn(a.date) - di) - Math.abs(dn(b.date) - di));
-      if (cands[0]) { item.suggest = cands[0].key; item.status = '待確認'; }
+      const di = dn(item.date), cands = [];
+      for (const r of days(di - 1, di + 1)) {
+        if (usedEinv.has(r.key) || rejected.has(r.key)) continue;
+        const diff = item.total - einvAmt(r), gap = Math.abs(diff), shop = sameShop(r, item), open = r.receipt !== 'paper' && r.receipt !== 'none', same = r.date === item.date;
+        const why = fee(item) && same && r.main === '餐飲' && diff < 0 && open ? 'fee' : gap <= Math.max(20, item.total * 0.05) && (open || shop) ? 'near' : shop && gap <= Math.max(150, item.total * 0.25) ? 'shop' : open && same && oneDigit(item.total, einvAmt(r)) ? 'digit' : null;
+        if (why) cands.push({ r, gap, shop, why });
+      }
+      cands.sort((x, y) => y.shop - x.shop || (x.why === 'digit') - (y.why === 'digit') || x.gap - y.gap || Math.abs(dn(x.r.date) - di) - Math.abs(dn(y.r.date) - di));
+      const c = cands[0]; if (!c) continue;
+      item.suggest = c.r.key; item.status = '待確認';
+      const billed = paidBy1.has(c.r.key) && Math.abs(paidBy1.get(c.r.key) - einvAmt(c.r)) < 0.5; // 帳單證明帳上金額沒記錯
+      item.why = c.why === 'fee' ? '這張只有外送費，應該已經包含在這筆裡' : billed && item.total > einvAmt(c.r) ? '刷卡金額是對的，可能用點數或折價券折掉了' : oneDigit(item.total, einvAmt(c.r)) ? '只差一個數字，可能打錯' : null;
+      item.fixable = !billed && c.why !== 'fee' && c.r.src === 'MANUAL' && !c.r.fx && c.r.share == null;
     }
 
     // 5) 反向：標了「載具」的手動紀錄，在 CSV 涵蓋的日期內卻沒有對上的發票（可能忘了刷條碼，或其實拿了紙本）
@@ -1331,6 +1372,26 @@
     return out.join('\n');
   };
 
+  // ------------------------------------------------------------ 資料健檢：找出不正常的紀錄，畫面上可以一鍵處理
+  // 只抓「幾乎一定有問題」的，正常的帳不要一直來煩人
+  E.healthCheck = function (config, manual, ovr, res) {
+    const out = [], idOf = m => m.id || m._id, money = n => Math.round(n).toLocaleString('en-US');
+    for (const m of manual) if (!/^\d{4}-\d{2}-\d{2}$/.test(m.date || '') || typeof m.amount !== 'number') out.push({ kind: 'shell', id: idOf(m), title: '有一筆紀錄是空的', text: `沒有${m.date ? '' : '日期'}${m.date || typeof m.amount === 'number' ? '' : '和'}${typeof m.amount === 'number' ? '' : '金額'}${(m.photos || []).length ? `，只剩 ${m.photos.length} 張照片` : ''}。不影響任何數字，可以刪掉。` });
+    // 分期存了兩次：名稱、金額、期數、開始月份都一樣
+    const seen = new Map();
+    (config.debts || []).forEach((d, i) => { const k = [d.name, d.principal, d.n, d.start, d.type].join('|'); if (seen.has(k)) out.push({ kind: 'debt', index: i, title: `分期「${d.name}」有兩筆一模一樣的`, text: `${money(d.principal || 0)} 元、${d.n || '?'} 期、${d.start || ''} 開始。如果只有一筆是真的，刪掉多的那筆。` }); else seen.set(k, i); });
+    // 同一筆帳記了兩次：內容一樣，而且一分鐘內連續存的（同一時間整批匯入的不算）
+    const g = new Map();
+    for (const m of manual) if (m.date && m.createdAt) { const k = [m.date, m.amount, txt(m.desc), m.account, m.txType, m.main].join('|'); if (!g.has(k)) g.set(k, []); g.get(k).push(m); }
+    for (const l of g.values()) { l.sort((a, b) => a.createdAt.localeCompare(b.createdAt)); for (let i = 1; i < l.length; i++) { const gap = Date.parse(l[i].createdAt) - Date.parse(l[i - 1].createdAt); if (gap > 0 && gap < 60000) out.push({ kind: 'double', id: idOf(l[i]), title: `「${l[i].desc || l[i].main || '這筆'}」${money(l[i].amount)} 可能記了兩次`, text: `${l[i].date}，兩筆只隔 ${Math.max(1, Math.round(gap / 1000))} 秒存的。` }); } }
+    // 收回的比代墊的多
+    for (const r of [...(res.receivables || []), ...(res.payables || [])]) if (r.open < -0.5) out.push({ kind: 'over', key: r.key, title: `「${r.desc || ''}」收付超過了`, text: `多記了 ${money(-r.open)}。到對帳頁「收過、還過的」撤銷多的那次。` });
+    // 主分類打錯或已經不存在，圖表會多出一個怪分類
+    const mains = new Set([...E.MAIN_CATS, '金融手續費', '現金差額', '收入', '負債', '投資', '轉帳', ...(config.detailMap || []).map(d => d.main)]);
+    for (const m of manual) if (m.date && (m.txType || 'Expense') === 'Expense' && m.main && !mains.has(m.main)) out.push({ kind: 'cat', id: idOf(m), title: `「${m.desc || ''}」的分類「${m.main}」不在清單裡`, text: `${m.date}、${money(m.amount)} 元。改一下分類，圖表才不會多出一個怪分類。` });
+    return out;
+  };
+
   // ------------------------------------------------------------ 跟以前比
   // 變動支出跟上個月同一天為止比（旅行另外算，不然出國那個月會差很多）
   E.paceVsLast = function (ledger, m, today) {
@@ -1351,6 +1412,12 @@
   // 拿以前記過的帳比字：完整的詞、兩個字一組、最後一個字（飯、麵、茶…）。越少見的字越有參考價值，越近期的帳分量越重。
   // 只是先幫忙選好，畫面會標「猜的」；把握不夠就不猜。
   const halfWidth = s => txt(s).toLowerCase().replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  // 帳上的描述和發票有沒有同一個店名或品名：連續兩個中文字，或三個以上的英文字母。公司名稱裡的「股份有限公司」不算
+  const SHOP_STOP = /股份|有限|分公司|公司|企業|實業|國際|商行|新加坡商|台灣|臺灣|新竹|竹北|門市|營業處/g;
+  function shopGrams(s) {
+    const out = new Set(); for (const run of halfWidth(s).replace(SHOP_STOP, ' ').match(/[a-z]{3,}|[\u4e00-\u9fff]{2,}/g) || []) { if (/[a-z]/.test(run)) out.add(run); else for (let i = 0; i + 1 < run.length; i++) out.add(run.slice(i, i + 2)); } return out;
+  }
+  function sameShop(r, x) { const g = shopGrams(`${r.desc || ''} ${r.bill && r.bill !== r.main && r.bill !== r.sub ? r.bill : ''}`); if (!g.size) return false; for (const k of shopGrams([x.store, x.seller, ...(x.items || []).map(i => i.name)].join(' '))) if (g.has(k)) return true; return false; }
   function descFeatures(desc) {
     const f = new Map(), add = (k, w) => f.set(k, Math.max(f.get(k) || 0, w));
     for (const run of halfWidth(desc).match(/[a-z]{2,}|[\u4e00-\u9fff]+/g) || []) {
