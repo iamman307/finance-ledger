@@ -88,6 +88,82 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     const p = s.doc('config/main').set({ budgets: [] }); await flushNow(s); await p;
     assert.strictEqual(puts.length, 1);
   }
+  // ---- 同步途中記帳不能掉：可控制的假 GitHub（GET state.json 可以卡住，PUT 檢查 sha，有 ETag）
+  function slowGitHub() {
+    const g = { remote: JSON.parse(STATE), sha: 1, gate: null, puts: 0, gets: 0, inm: [] };
+    const json = (status, body, etag) => ({ ok: status < 400, status, statusText: String(status), headers: { get: k => (k === 'ETag' ? etag || null : null) }, json: async () => body });
+    globalThis.fetch = async (url, opts = {}) => {
+      const p = url.replace('https://api.github.com/repos/o/r', '').split('?')[0];
+      const m = opts.method || 'GET', tag = '"s' + g.sha + '"', inm = (opts.headers || {})['If-None-Match'];
+      if (p === '/contents/raw') return json(200, []);
+      if (p === '/contents/state.json' && m === 'GET') {
+        g.gets++; g.inm.push(inm || null);
+        if (g.gate) await g.gate;
+        if (inm === tag) return json(304, null);
+        return json(200, { path: 'state.json', sha: 's' + g.sha, size: 10, encoding: 'base64', content: b64(JSON.stringify(g.remote)) }, tag);
+      }
+      if (p === '/contents/state.json' && m === 'PUT') {
+        const b = JSON.parse(opts.body);
+        if (b.sha !== 's' + g.sha) return json(409, { message: 'sha mismatch' });
+        g.remote = JSON.parse(Buffer.from(b.content, 'base64').toString('utf8')); g.sha++; g.puts++;
+        return json(200, { content: { sha: 's' + g.sha } });
+      }
+      return json(404, {});
+    };
+    g.hold = () => { let open; g.gate = new Promise(r => { open = r; }); return () => { g.gate = null; open(); }; };
+    g.otherDevice = (id, d) => { g.remote.manual[id] = d; g.sha++; };
+    return g;
+  }
+  const tick = ms => new Promise(r => setTimeout(r, ms));
+  { // refresh 等網路時記了一筆：refresh 回來不能把它蓋掉，存檔後 GitHub 上要有
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    g.otherDevice('fromPhone', { date: '2026-11-05', amount: 30 });
+    const release = g.hold();
+    const rp = s.refresh(); await tick(5);
+    const w = s.doc('manual/new').set({ date: '2026-11-06', amount: 80 });
+    release(); await rp;
+    assert.ok(s.docs.has('manual/new'), 'refresh 不能蓋掉剛記的');
+    await flushNow(s); await w;
+    assert.ok(g.remote.manual.new, '剛記的要存上 GitHub');
+    assert.ok(g.remote.manual.fromPhone, '另一台裝置記的也要保留');
+    await s.refresh(); assert.ok(s.docs.has('manual/fromPhone'));
+  }
+  { // 存檔撞到另一台裝置（409）→ 重新讀檔期間又記一筆：兩筆都要存上去
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    g.otherDevice('fromPhone', { date: '2026-11-05', amount: 30 });
+    const release = g.hold();
+    const w1 = s.doc('manual/first').set({ date: '2026-11-06', amount: 1 });
+    clearTimeout(s.timer); const fp = s.flush(); await tick(5); // PUT 409，正在等重新讀檔
+    const w2 = s.doc('manual/second').set({ date: '2026-11-06', amount: 2 });
+    release(); await fp; await w1;
+    assert.ok(s.docs.has('manual/second'), '重新讀檔不能蓋掉期間記的');
+    await flushNow(s); await w2;
+    for (const k of ['first', 'second', 'fromPhone']) assert.ok(g.remote.manual[k], `GitHub 上要有 ${k}`);
+  }
+  { // ETag：沒變時 refresh 收到 304，不重新套用；變了照常更新
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    await s.refresh(); // 第一次拿到 ETag
+    let emits = 0; s.subs.add(() => emits++);
+    await s.refresh();
+    assert.strictEqual(g.inm[g.inm.length - 1], '"s1"', '要帶 If-None-Match');
+    assert.strictEqual(emits, 0, '304 不用重算畫面');
+    g.otherDevice('x', { date: '2026-11-07', amount: 9 });
+    await s.refresh(); assert.ok(s.docs.has('manual/x')); assert.strictEqual(emits, 1);
+  }
+  { // refresh 拿到新內容但期間記了帳而放棄：ETag 不能記下來，下次還要重新下載
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    await s.refresh();
+    g.otherDevice('y', { date: '2026-11-08', amount: 5 });
+    const release = g.hold(); const rp = s.refresh(); await tick(5);
+    const w = s.doc('manual/z').set({ date: '2026-11-08', amount: 6 }); release(); await rp;
+    await flushNow(s); await w;
+    await s.refresh();
+    assert.ok(s.docs.has('manual/y') && s.docs.has('manual/z'));
+  }
   { // 收據照片：離線連拍 12 張（每張約 0.9 MB），全部存在 IndexedDB，重開 App 還在，連上網路後全部上傳
     mem.clear(); LS_QUOTA = 5e6; globalThis.indexedDB = fakeIndexedDB();
     const photo = i => String(i).padStart(2, '0') + 'x'.repeat(900000);
