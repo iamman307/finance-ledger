@@ -102,35 +102,35 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
 }
 // 電子發票 QR：左碼＋右碼、Big5 品名、Base64 品名
 {
-  const head = 'AB11223344' + '1151017' + '1234' + '00000064' + '00000069' + '00000000' + '12345678' + 'ydXZt4LAN1UHN/j1juVcRA==';
+  const head = 'AB11223344' + '1190117' + '1234' + '00000064' + '00000069' + '00000000' + '12345678' + 'ydXZt4LAN1UHN/j1juVcRA==';
   assert.strictEqual(head.length, 77);
-  const p = E.parseInvoiceQR([head + ':**********:2:3:1:拿鐵:1:65:麵包:1:40', '**:茶葉蛋:2:12']);
-  assert.strictEqual(p.inv, 'AB11223344'); assert.strictEqual(p.date, '2026-10-17'); assert.strictEqual(p.amount, 105); assert.strictEqual(p.untaxed, 100);
-  assert.strictEqual(p.seller, '12345678'); assert.strictEqual(p.buyer, null); assert.deepStrictEqual(p.items.map(i => i.name), ['拿鐵', '麵包', '茶葉蛋']);
+  const p = E.parseInvoiceQR([head + ':**********:2:3:1:拿鐵:1:65:麵包:1:40', '**:布丁:2:12']);
+  assert.strictEqual(p.inv, 'AB11223344'); assert.strictEqual(p.date, '2030-01-17'); assert.strictEqual(p.amount, 105); assert.strictEqual(p.untaxed, 100);
+  assert.strictEqual(p.seller, '12345678'); assert.strictEqual(p.buyer, null); assert.deepStrictEqual(p.items.map(i => i.name), ['拿鐵', '麵包', '布丁']);
   assert.strictEqual(E.invoiceDesc(p), '拿鐵 等 3 項');
   const big5 = Buffer.concat([Buffer.from(head + ':**********:1:1:0:'), Buffer.from([0xa9, 0x40, 0xb0, 0xd8]), Buffer.from(':1:65')]);
   assert.strictEqual(E.parseInvoiceQR(E.decodeInvoiceQRs([{ bytes: [...big5] }])).items[0].name, '咖啡');
   const b64 = E.parseInvoiceQR([head + ':**********:1:1:2:' + Buffer.from('便當').toString('base64') + ':1:105']);
   assert.strictEqual(b64.items[0].name, '便當');
   assert.strictEqual(E.parseInvoiceQR(['https://example.com']), null);
-  assert.strictEqual(E.parseInvoiceQR([head.replace('1151017', '1151399')]), null);
+  assert.strictEqual(E.parseInvoiceQR([head.replace('1190117', '1151399')]), null);
 }
 // 載具發票 CSV：分組加總、折讓、註腳、配對（同日、網購晚開、金額接近）
 {
   const csv = '\uFEFF載具自訂名稱,發票日期,發票號碼,發票金額,發票狀態,折讓,賣方統一編號,賣方名稱,賣方地址,買方統編,消費明細_數量,消費明細_單價,消費明細_金額,消費明細_品名\n' +
-    '手機條碼,20300105,AA00000001,100,開立已確認,否,11111111,全聯實業股份有限公司竹北分公司,"竹北市,中正路",,1,100,100,豆漿\n' +
-    '手機條碼,20300105,AA00000001,-10,開立已確認,否,11111111,全聯實業股份有限公司竹北分公司,"竹北市,中正路",,1,-10,-10,折讓\n' +
+    '手機條碼,20300105,AA00000001,100,開立已確認,否,11111111,全聯實業股份有限公司假假分公司,"假假市,假假路",,1,100,100,豆漿\n' +
+    '手機條碼,20300105,AA00000001,-10,開立已確認,否,11111111,全聯實業股份有限公司假假分公司,"假假市,假假路",,1,-10,-10,折讓\n' +
     '手機條碼,20300110,AA00000002,500,開立已確認,否,22222222,明豪企業有限公司,高雄,,1,500,500,口罩\n' +
-    '手機條碼,20300112,AA00000003,1186,開立已確認,否,33333333,五味瓶美食股份有限公司,竹北,,1,1186,1186,鍋\n' +
-    '手機條碼,20300115,AA00000004,77,開立已確認,否,44444444,凱竹商行,竹北,,1,77,77,綠茶\n' +
+    '手機條碼,20300112,AA00000003,1200,開立已確認,否,33333333,假假鍋物股份有限公司,假假市,,1,1200,1200,鍋\n' +
+    '手機條碼,20300115,AA00000004,77,開立已確認,否,44444444,假假商行,假假市,,1,77,77,綠茶\n' +
     '捐贈或作廢之發票，字軌號碼均會隱末3碼\n';
   const doc = E.parseEinvoiceCSV('123_456.csv', csv);
   assert.strictEqual(doc.file, '2030-01_載具發票.csv'); assert.strictEqual(doc.rows.length, 4);
-  assert.strictEqual(doc.rows[0].total, 90); assert.strictEqual(doc.rows[0].store, '全聯'); assert.strictEqual(doc.rows[0].address, '竹北市,中正路');
-  assert.strictEqual(E.detectKind('7262032_20261017015440.csv'), 'einvoice');
+  assert.strictEqual(doc.rows[0].total, 90); assert.strictEqual(doc.rows[0].store, '全聯'); assert.strictEqual(doc.rows[0].address, '假假市,假假路');
+  assert.strictEqual(E.detectKind('1234567_20300117015440.csv'), 'einvoice');
   const ef = { ...doc, _id: 'einvoice.2030-01.x' };
   const app = E.parseApp('2030-01_餐飲.xlsx', [['日期', '帳單', '金額', '類型', '成員', '帳戶', '帳本', '備註'],
-    ['2030-01-06', '正餐', 90, '支出', '自己', '現金', '餐飲', '全聯'], ['2030-01-07', '正餐', 500, '支出', '自己', '現金', '餐飲', '口罩'], ['2030-01-12', '正餐', 1174, '支出', '自己', '現金', '餐飲', '火鍋']]);
+    ['2030-01-06', '正餐', 90, '支出', '自己', '現金', '餐飲', '全聯'], ['2030-01-07', '正餐', 500, '支出', '自己', '現金', '餐飲', '口罩'], ['2030-01-12', '正餐', 1190, '支出', '自己', '現金', '餐飲', '火鍋']]);
   const r = E.compute({ files: [app, ef], config, ovr: [], manual: [] });
   const st = Object.fromEntries(r.einv.map(x => [x.inv, x.status]));
   assert.strictEqual(st.AA00000004, '帳上找不到');
@@ -141,7 +141,7 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
     const sug = r.einv.find(x => x.inv === 'AA00000003').suggest;
     const r2 = E.compute({ files: [app, ef], config, ovr: [{ kind: 'einv', inv: 'AA00000003', action: 'link', key: sug }, { kind: 'einv', inv: 'AA00000004', action: 'ignore' }], manual: [] });
     assert.strictEqual(r2.einv.find(x => x.inv === 'AA00000003').status, '已對上'); assert.strictEqual(r2.einv.find(x => x.inv === 'AA00000004').status, '已忽略');
-    assert.strictEqual(r2.ledger.find(x => x.key === sug).store, '五味瓶美食');
+    assert.strictEqual(r2.ledger.find(x => x.key === sug).store, '假假鍋物');
   }
   const r3 = E.compute({ files: [ef], config, ovr: [], manual: [{ id: 'm9', date: '2030-01-20', amount: 77, desc: 'x', main: '餐飲', inv: 'AA00000004' }] });
   assert.strictEqual(r3.einv.find(x => x.inv === 'AA00000004').status, '已對上', 'same invoice number links even with date gap');
@@ -150,8 +150,8 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
 // 發票狀態：紙本／無發票不拿來猜配對；標載具但雲端沒有的會被列出
 {
   const csv2 = '\uFEFF載具自訂名稱,發票日期,發票號碼,發票金額,發票狀態,折讓,賣方統一編號,賣方名稱,賣方地址,買方統編,消費明細_數量,消費明細_單價,消費明細_金額,消費明細_品名\n' +
-    '手機條碼,20300301,BB00000001,120,開立已確認,否,55555555,早餐店,竹北,,1,120,120,蛋餅\n' +
-    '手機條碼,20300320,BB00000002,60,開立已確認,否,66666666,飲料店,竹北,,1,60,60,紅茶\n';
+    '手機條碼,20300301,BB00000001,120,開立已確認,否,55555555,早餐店,假假市,,1,120,120,蛋餅\n' +
+    '手機條碼,20300320,BB00000002,60,開立已確認,否,66666666,飲料店,假假市,,1,60,60,紅茶\n';
   const f2 = { ...E.parseEinvoiceCSV('x.csv', csv2), _id: 'einvoice.2030-03.x' };
   const mk = (id, date, amount, receipt) => ({ id, date, amount, desc: id, main: '餐飲', receipt });
   // 紙本那筆同金額同天，不能搶走載具發票；載具那筆才是對上的
@@ -177,20 +177,20 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
 }
 // 餐費額度：單日超過日常上限的部分算加菜；零用金算日常；食材不算
 {
-  const plan = { daily: 800, extra: 6000, allowanceSub: '青穎餐費' };
+  const plan = { daily: 500, extra: 3000, allowanceSub: '伴侶餐費' };
   const L = [
     { date: '2030-05-01', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '正餐', desc: '早餐', amount: 200 },
-    { date: '2030-05-01', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '正餐', desc: '火鍋', amount: 1800 },
+    { date: '2030-05-01', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '正餐', desc: '火鍋', amount: 1500 },
     { date: '2030-05-02', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '正餐', desc: '便當', amount: 500 },
-    { date: '2030-05-02', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '食材', desc: 'costco', amount: 3000 },
-    { date: '2030-05-03', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: null, desc: '青穎餐費', amount: 1000 },
+    { date: '2030-05-02', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: '食材', desc: '假超市', amount: 3000 },
+    { date: '2030-05-03', month: '2030-05', type: 'Expense', life: 1, include: 1, dup: 0, main: '餐飲', sub: null, desc: '伴侶餐費', amount: 1000 },
   ];
   const st = E.mealPlanStatus(L, plan, '2030-05', '2030-05-02');
-  assert.strictEqual(st.extra, 1200); assert.strictEqual(st.normal, 1300); assert.strictEqual(st.allowance, 1000); assert.strictEqual(st.today, 500);
-  assert.strictEqual(st.extraLeft, 4800);
+  assert.strictEqual(st.extra, 1200); assert.strictEqual(st.normal, 1000); assert.strictEqual(st.allowance, 1000); assert.strictEqual(st.today, 500);
+  assert.strictEqual(st.extraLeft, 1800);
   const p1 = E.mealPlanProbe(st, plan, { date: '2030-05-02', type: 'Expense', life: 1, include: 1, main: '餐飲', sub: '正餐', desc: '晚餐', amount: 600 });
-  assert.strictEqual(p1.after, 1100); assert.strictEqual(p1.add, 300); assert.strictEqual(p1.extraLeft, 4500);
-  assert.ok(E.mealPlanProbe(st, plan, { date: '2030-05-02', type: 'Expense', life: 1, include: 1, main: '餐飲', sub: '青穎餐費', desc: '', amount: 1000 }).allowance);
+  assert.strictEqual(p1.after, 1100); assert.strictEqual(p1.add, 600); assert.strictEqual(p1.extraLeft, 1200);
+  assert.ok(E.mealPlanProbe(st, plan, { date: '2030-05-02', type: 'Expense', life: 1, include: 1, main: '餐飲', sub: '伴侶餐費', desc: '', amount: 1000 }).allowance);
   assert.strictEqual(E.mealPlanStatus(L, null, '2030-05', '2030-05-02'), null);
 }
 // 旅行：外幣記帳＋刷卡依原幣自動配對、差額補上；彙總
@@ -214,7 +214,7 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
 {
   const mk = (k, date, desc, amount, src = 'MANUAL') => ({ key: k, src, date, month: date.slice(0, 7), desc, amount, type: 'Expense', include: 1 });
   const L = [mk('a', '2030-07-01', '燻雞', 100), mk('b', '2030-07-02', '燻雞', 100), mk('c', '2030-07-03', '燻雞', 100), mk('d', '2030-07-04', '燻雞', 1000),
-    mk('e', '2030-07-05', '高鐵', 640), mk('f', '2030-07-05', '高鐵', 640), mk('g', '2030-07-06', '', 1620)];
+    mk('e', '2030-07-05', '高鐵', 640), mk('f', '2030-07-05', '高鐵', 640), mk('g', '2030-07-06', '', 1500)];
   const r = E.auditMonth(L, '2030-07', []);
   assert.deepStrictEqual(r.map(x => x.kind + ':' + x.key).sort(), ['dup:f', 'nodesc:g', 'outlier:d']);
   assert.strictEqual(E.auditMonth(L, '2030-07', [{ kind: 'auditok', key: 'f' }]).length, 2);
@@ -239,12 +239,12 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
 }
 { // 代墊對象：解析、每人收回
   const P = (t, a, r) => E.parseWho(t, a, r).map(x => [x.who, x.amt]);
-  assert.deepStrictEqual(P('旅伴：彤新', 500), [['彤新', 500]]);
-  assert.deepStrictEqual(P('旅伴：青穎媽媽2139；彤新3792', 5931), [['青穎媽媽', 2139], ['彤新', 3792]]);
-  assert.deepStrictEqual(P('彤新2323（¥11382）；青穎媽媽1221（¥5984）', 3544), [['彤新', 2323], ['青穎媽媽', 1221]]);
+  assert.deepStrictEqual(P('旅伴：阿哲', 500), [['阿哲', 500]]);
+  assert.deepStrictEqual(P('旅伴：小美姊姊2000；阿哲3500', 5500), [['小美姊姊', 2000], ['阿哲', 3500]]);
+  assert.deepStrictEqual(P('阿哲2000（¥10000）；小美姊姊1200（¥6000）', 3200), [['阿哲', 2000], ['小美姊姊', 1200]]);
   assert.deepStrictEqual(P('朋友 2,000', 2000), [['朋友', 2000]]);
-  assert.deepStrictEqual(P('租車公司（訂錯，待退款）', 2028), [['租車公司', 2028]]);
-  assert.deepStrictEqual(P('彤新4500¥；表哥', 1263, 0.2041), [['彤新', 918], ['表哥', 345]]);
+  assert.deepStrictEqual(P('假公司（訂錯，待退款）', 2000), [['假公司', 2000]]);
+  assert.deepStrictEqual(P('阿哲4000¥；小華', 1200, 0.2), [['阿哲', 800], ['小華', 400]]);
   assert.deepStrictEqual(P('阿明、小美', 1000), [['阿明', 500], ['小美', 500]]);
   const pp = E.recvPeople([{ who: 'A', amt: 300 }, { who: 'B', amt: 700 }], null, 1000, null, [{ who: 'B', amount: 700 }, { amount: 100 }]);
   assert.deepStrictEqual(pp.map(p => [p.who, p.open]), [['A', 270], ['B', -70]]);
@@ -253,7 +253,7 @@ assert.ok(res3.recon.some(x => x.how === '多筆合併'));
   assert.deepStrictEqual(E.peopleOwe(rv, r => r.trip === 't').map(x => x.who), ['A', 'B']);
 }
 { // 旅行退稅
-  const trip = { id: 't1', start: '2026-10-28', end: '2026-11-02', cashAccount: '日幣現金' };
+  const trip = { id: 't1', start: '2030-08-10', end: '2030-08-15', cashAccount: '日幣現金' };
   const L = [{ include: 1, type: 'Expense', trip: 't1', amount: 1000, gross: 1000, tripCat: '藥妝', account: '卡', fx: { amt: 5000 } },
     { include: 1, type: 'Income', trip: 't1', amount: 100, gross: 100, account: '日幣現金', fx: { amt: 490 } }];
   const sm = E.tripSummary(L, trip);
@@ -264,30 +264,30 @@ console.log('engine tests passed');
 // --- 本月還能花
 {
   const L = [
-    { month: '2030-03', date: '2030-03-05', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'SalaryIncome', amount: 70000 },
-    { month: '2030-03', date: '2030-03-20', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'SalaryIncome', amount: 30000 },
-    { month: '2030-03', date: '2030-03-06', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'PartnerContribution', amount: 30000 },
-    { month: '2030-03', date: '2030-03-06', include: 1, dup: 0, type: 'Expense', life: 1, main: '住房', sub: '房租', amount: 15000, desc: '' },
+    { month: '2030-03', date: '2030-03-05', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'SalaryIncome', amount: 45000 },
+    { month: '2030-03', date: '2030-03-20', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'SalaryIncome', amount: 20000 },
+    { month: '2030-03', date: '2030-03-06', include: 1, dup: 0, type: 'Income', src: 'BANK', bill: 'PartnerContribution', amount: 8000 },
+    { month: '2030-03', date: '2030-03-06', include: 1, dup: 0, type: 'Expense', life: 1, main: '住房', sub: '房租', amount: 9000, desc: '' },
     { month: '2030-03', date: '2030-03-07', include: 1, dup: 0, type: 'Expense', life: 1, main: '餐飲', sub: '正餐', amount: 1000, desc: '' },
     { month: '2030-03', date: '2030-03-10', include: 1, dup: 0, type: 'Expense', life: 1, main: '餐飲', sub: '正餐', amount: 500, desc: '', trip: 't1' },
     { month: '2030-03', date: '2030-03-05', include: 1, dup: 0, type: 'Expense', life: 1, main: '保險與法定費用', sub: '勞健保', amount: 2000, desc: '' },
-    { month: '2030-03', date: '2030-03-10', include: 1, dup: 0, type: 'Expense', life: 1, main: '交通與車輛', sub: '車輛購置', amount: 8000, desc: '兩個月車貸' },
+    { month: '2030-03', date: '2030-03-10', include: 1, dup: 0, type: 'Expense', life: 1, main: '交通與車輛', sub: '車輛購置', amount: 6000, desc: '假車款兩期' },
   ];
-  const cfg = { debts: [{ name: '車', type: '0%分期', principal: 40000, n: 10, start: '2030-01', payment: 4000 }], budgets: [{ name: 'x', amount: 50000 }],
-    monthPlan: { goal: 10000, salary: 65000, partner: 40000, fixed: [{ name: '房租', amount: 16000, subs: ['房租'] }, { name: '車', debt: '車', subs: ['車輛購置'] }] } };
+  const cfg = { debts: [{ name: '車', type: '0%分期', principal: 30000, n: 10, start: '2030-01', payment: 3000 }], budgets: [{ name: 'x', amount: 30000 }],
+    monthPlan: { goal: 5000, salary: 40000, partner: 10000, fixed: [{ name: '房租', amount: 9500, subs: ['房租'] }, { name: '車', debt: '車', subs: ['車輛購置'] }] } };
   const x = E.spendPlan(L, cfg, '2030-03', '2030-03-11');
-  assert.strictEqual(x.salary.amount, 70000);           // 第一筆薪資才算，第二筆當其他收入
-  assert.strictEqual(x.excluded.otherIncome, 30000);
-  assert.strictEqual(x.partner.amount, 40000);          // 月中：實際 30000 < 預估 40000 → 用預估
-  assert.strictEqual(x.fixed, 16000 + 8000);            // 房租取預估、車貸取實際
+  assert.strictEqual(x.salary.amount, 45000);           // 第一筆薪資才算，第二筆當其他收入
+  assert.strictEqual(x.excluded.otherIncome, 20000);
+  assert.strictEqual(x.partner.amount, 10000);          // 月中：實際 8000 < 預估 10000 → 用預估
+  assert.strictEqual(x.fixed, 9500 + 6000);            // 房租取預估、車貸取實際
   assert.strictEqual(x.spent, 1000);                    // 旅行、勞健保不算
-  assert.strictEqual(x.pool, 110000 - 24000 - 10000);
-  assert.strictEqual(x.left, 76000 - 1000);
+  assert.strictEqual(x.pool, 55000 - 15500 - 5000);
+  assert.strictEqual(x.left, 34500 - 1000);
   assert.strictEqual(x.daysLeft, 21);
   const past = E.spendPlan(L, cfg, '2030-03', '2030-04-02');
-  assert.strictEqual(past.partner.amount, 30000);       // 月底後用實際
+  assert.strictEqual(past.partner.amount, 8000);       // 月底後用實際
   const est = E.spendPlan([], cfg, '2030-03', '2030-03-01');
-  assert.strictEqual(est.income, 105000); assert.strictEqual(est.fixed, 20000);
+  assert.strictEqual(est.income, 50000); assert.strictEqual(est.fixed, 12500);
   assert.strictEqual(E.spendPlan(L, {}, '2030-03', '2030-03-11'), null);
 }
 console.log('spendPlan ok');
@@ -302,14 +302,14 @@ console.log('spendPlan ok');
 }
 console.log('cardInst ok');
 {
-  const cfg = { mealPlan: { daily: 800, extra: 6000, allowanceSub: 'x' }, budgets: [{ name: '餐飲', main: '餐飲', amount: 25000 }, { name: '娛樂', amount: 15000 }], monthPlan: { goal: 10000, fixed: [] },
-    monthOverrides: { '2030-11': { mealPlan: { extra: 5000 }, budgets: { '娛樂': 8000 }, goal: 12000 } } };
+  const cfg = { mealPlan: { daily: 500, extra: 3000, allowanceSub: 'x' }, budgets: [{ name: '餐飲', main: '餐飲', amount: 9000 }, { name: '娛樂', amount: 4000 }], monthPlan: { goal: 5000, fixed: [] },
+    monthOverrides: { '2030-11': { mealPlan: { extra: 2000 }, budgets: { '娛樂': 2500 }, goal: 7000 } } };
   const c = E.monthConfig(cfg, '2030-11');
-  assert.strictEqual(c.mealPlan.extra, 5000); assert.strictEqual(c.mealPlan.daily, 800); assert.strictEqual(c.mealPlan.allowanceSub, 'x');
-  assert.deepStrictEqual(c.budgets.map(b => b.amount), [25000, 8000]); assert.strictEqual(c.budgets[1].main, undefined);
-  assert.strictEqual(c.monthPlan.goal, 12000);
+  assert.strictEqual(c.mealPlan.extra, 2000); assert.strictEqual(c.mealPlan.daily, 500); assert.strictEqual(c.mealPlan.allowanceSub, 'x');
+  assert.deepStrictEqual(c.budgets.map(b => b.amount), [9000, 2500]); assert.strictEqual(c.budgets[1].main, undefined);
+  assert.strictEqual(c.monthPlan.goal, 7000);
   assert.strictEqual(E.monthConfig(cfg, '2030-12'), cfg);
-  assert.strictEqual(cfg.mealPlan.extra, 6000);  // 不改到預設
+  assert.strictEqual(cfg.mealPlan.extra, 3000);  // 不改到預設
   assert.deepStrictEqual(E.monthOverrideDiff(cfg, '2030-11').map(d => d.name), ['加菜', '娛樂', '存錢目標']);
 }
 console.log('monthConfig ok');
@@ -367,35 +367,35 @@ console.log('vnd thousand-dots ok');
 }
 console.log('import guard ok');
 { // 旅行預算
-  const t = { id: 'tv', start: '2031-05-13', end: '2031-05-18', budget: 60000, budgetBy: { 餐飲: 12000, 購物: 0 } };
+  const t = { id: 'tv', start: '2031-07-08', end: '2031-07-13', budget: 60000, budgetBy: { 餐飲: 12000, 購物: 0 } };
   const rows = [
     { date: '2031-02-01', type: 'Expense', amount: 15000, tripCat: '交通' }, // 機票，出發前買的
-    { date: '2031-05-13', type: 'Expense', amount: 3000, tripCat: '餐飲' },
-    { date: '2031-05-14', type: 'Expense', amount: 9000, tripCat: '餐飲' },
-    { date: '2031-05-14', type: 'Expense', amount: 6000, tripCat: '購物' },
+    { date: '2031-07-08', type: 'Expense', amount: 3000, tripCat: '餐飲' },
+    { date: '2031-07-09', type: 'Expense', amount: 9000, tripCat: '餐飲' },
+    { date: '2031-07-09', type: 'Expense', amount: 6000, tripCat: '購物' },
   ];
   const sm = { rows, mine: 33000, by: { 交通: 15000, 餐飲: 12000, 購物: 6000 } };
-  assert.strictEqual(E.tripBudget({ ...t, budget: 0, budgetBy: {} }, sm, '2031-05-14'), null); // 沒設預算：不顯示
-  let b = E.tripBudget(t, sm, '2031-05-15');
+  assert.strictEqual(E.tripBudget({ ...t, budget: 0, budgetBy: {} }, sm, '2031-07-09'), null); // 沒設預算：不顯示
+  let b = E.tripBudget(t, sm, '2031-07-10');
   assert.strictEqual(b.phase, 'during'); assert.strictEqual(b.pre, 15000); assert.strictEqual(b.left, 27000);
   assert.strictEqual(b.daysLeft, 4); assert.strictEqual(b.perDay, 6750); // 27000 ÷ 4 天（含今天）
   assert.strictEqual(b.paceSpent, 15000 + 45000 * 3 / 6); assert.strictEqual(b.ahead, 33000 - 37500);
   assert.deepStrictEqual(b.cats.map(c => [c.cat, c.left]), [['餐飲', 0]]); // 0 的類別不算有設
-  b = E.tripBudget(t, sm, '2031-04-01'); assert.strictEqual(b.phase, 'before'); assert.strictEqual(b.perDay, 4500); assert.strictEqual(b.ahead, null);
-  b = E.tripBudget(t, { ...sm, mine: 71000 }, '2031-05-20'); assert.strictEqual(b.phase, 'after'); assert.ok(b.over); assert.strictEqual(b.left, -11000); assert.strictEqual(b.perDay, null);
-  b = E.tripBudget({ ...t, budget: null }, sm, '2031-05-15'); assert.strictEqual(b.budget, null); assert.strictEqual(b.cats.length, 1); // 只設類別預算也可以
-  const refund = [...rows, { date: '2031-05-16', type: 'Income', amount: 1000, tripCat: '退稅／退款' }];
-  assert.strictEqual(E.tripBudget(t, { rows: refund, mine: 32000, by: sm.by }, '2031-05-16').left, 28000);
+  b = E.tripBudget(t, sm, '2031-06-01'); assert.strictEqual(b.phase, 'before'); assert.strictEqual(b.perDay, 4500); assert.strictEqual(b.ahead, null);
+  b = E.tripBudget(t, { ...sm, mine: 71000 }, '2031-07-15'); assert.strictEqual(b.phase, 'after'); assert.ok(b.over); assert.strictEqual(b.left, -11000); assert.strictEqual(b.perDay, null);
+  b = E.tripBudget({ ...t, budget: null }, sm, '2031-07-10'); assert.strictEqual(b.budget, null); assert.strictEqual(b.cats.length, 1); // 只設類別預算也可以
+  const refund = [...rows, { date: '2031-07-11', type: 'Income', amount: 1000, tripCat: '退稅／退款' }];
+  assert.strictEqual(E.tripBudget(t, { rows: refund, mine: 32000, by: sm.by }, '2031-07-11').left, 28000);
 }
 console.log('trip budget ok');
 {
   // 旅伴互相代墊：我先付的（應收）、旅伴先付的（應付）、跟旅伴借的現金，算出每個人的淨額
-  const trip = { id: 'tv', name: '測試旅行', start: '2031-05-13', end: '2031-05-18', cur: 'VND', rate: 0.00125, cashAccount: '越南盾現金', on: true,
+  const trip = { id: 'tv', name: '測試旅行', start: '2031-07-08', end: '2031-07-13', cur: 'VND', rate: 0.00125, cashAccount: '越南盾現金', on: true,
     borrow: [{ who: '小美', amt: 800000 }] };
   const man = [
-    { id: 'n1', date: '2031-05-13', amount: 4000, myShare: 1000, splits: [{ who: '小美', amt: 1000 }, { who: '阿哲', amt: 1000 }, { who: '阿哲女友', amt: 1000 }], desc: '機場接送', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '交通', account: '現金' },
-    { id: 'n2', date: '2031-05-14', amount: 500, paidBy: '旅伴：阿哲', paidTotal: 2000, desc: '晚餐', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付', fx: { cur: 'VND', amt: 400000, rate: 0.00125 } },
-    { id: 'n3', date: '2031-05-15', amount: 300, paidBy: '小美', desc: '咖啡', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付' },
+    { id: 'n1', date: '2031-07-08', amount: 4000, myShare: 1000, splits: [{ who: '小美', amt: 1000 }, { who: '阿哲', amt: 1000 }, { who: '阿哲女友', amt: 1000 }], desc: '機場接送', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '交通', account: '現金' },
+    { id: 'n2', date: '2031-07-09', amount: 500, paidBy: '旅伴：阿哲', paidTotal: 2000, desc: '晚餐', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付', fx: { cur: 'VND', amt: 400000, rate: 0.00125 } },
+    { id: 'n3', date: '2031-07-10', amount: 300, paidBy: '小美', desc: '咖啡', txType: 'Expense', main: '娛樂與個人享受', trip: 'tv', tripCat: '餐飲', account: '旅伴先付' },
   ];
   const cfgT = { ...config, trips: [trip] };
   const r1 = E.compute({ files: [], config: cfgT, ovr: [], manual: man });
@@ -421,11 +421,11 @@ console.log('trip budget ok');
   assert.strictEqual(E.offsetPlan(n2).amount, 0, '只剩單向就不用互抵');
   assert.strictEqual(E.tripNet(r2, trip).find(n => n.who === '阿哲').net, 500, '其他人不受影響');
   // 用現金還小美 300：錢包檢查要算成現金流出
-  const r3 = E.compute({ files: [], config: cfgT, manual: man, ovr: [...ovr, { kind: 'paysettle', payKey: 'M|n3', who: '小美', txKey: 'cash:x', amount: 300, createdAt: '2031-05-20T10:00:00Z' }] });
+  const r3 = E.compute({ files: [], config: cfgT, manual: man, ovr: [...ovr, { kind: 'paysettle', payKey: 'M|n3', who: '小美', txKey: 'cash:x', amount: 300, createdAt: '2031-07-15T10:00:00Z' }] });
   assert.ok(!E.tripNet(r3, trip).some(n => n.who === '小美'), '結清後就不列');
-  assert.strictEqual(E.cashCheck(r3, {}, '2031-05').cashOut, 300);
+  assert.strictEqual(E.cashCheck(r3, {}, '2031-07').cashOut, 300);
   // 還錢那筆有記在帳上（例如 APP 記了「還小美」）：選它當付款紀錄後，那筆不再算成消費
-  const back = { id: 'n4', date: '2031-05-20', amount: 300, desc: '還小美', txType: 'Expense', main: '其他', account: '現金' };
+  const back = { id: 'n4', date: '2031-07-15', amount: 300, desc: '還小美', txType: 'Expense', main: '其他', account: '現金' };
   const r4 = E.compute({ files: [], config: cfgT, manual: [...man, back], ovr: [...ovr, { kind: 'paysettle', payKey: 'M|n3', who: '小美', txKey: 'M|n4', amount: 300 }] });
   assert.strictEqual(r4.app.find(a => a.key === 'M|n4').type, 'Transfer');
   assert.strictEqual(r4.payables.find(p => p.key === 'M|n3').open, 0);
@@ -468,7 +468,7 @@ console.log('einvoice index ok');
 // 載具 CSV 數量、單價空白：數量當 1、單價當 0（不是 0 個）
 {
   const csv = '\uFEFF載具自訂名稱,發票日期,發票號碼,發票金額,發票狀態,折讓,賣方統一編號,賣方名稱,賣方地址,買方統編,消費明細_數量,消費明細_單價,消費明細_金額,消費明細_品名\n' +
-    '手機條碼,20300105,AA00000009,100,開立已確認,否,11111111,測試店,竹北,,,,100,豆漿\n';
+    '手機條碼,20300105,AA00000009,100,開立已確認,否,11111111,測試店,假假市,,,,100,豆漿\n';
   const it = E.parseEinvoiceCSV('x.csv', csv).rows[0].items[0];
   assert.deepStrictEqual([it.qty, it.price, it.amount], [1, 0, 100]);
 }
@@ -503,10 +503,10 @@ console.log('einvoice blanks ok');
 }
 // ---- 關鍵字：空格、頓號、加號都是分隔，不分大小寫
 {
-  assert.deepStrictEqual(E.kwList(['電話 Claude irent', '富邦+媽媽代墊']), ['電話', 'Claude', 'irent', '富邦', '媽媽代墊']);
+  assert.deepStrictEqual(E.kwList(['電話 Claude 租車', '假銀行+家人代墊']), ['電話', 'Claude', '租車', '假銀行', '家人代墊']);
   assert.deepStrictEqual(E.kwList('按摩、采耳, 美甲'), ['按摩', '采耳', '美甲']); assert.deepStrictEqual(E.kwList(null), []);
   const row = { type: 'Expense', life: 1, include: 1, desc: 'CLAUDE 月費', main: '日常生活' };
-  assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話 Claude irent'] }, row), true); assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話'] }, row), false);
+  assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話 Claude 租車'] }, row), true); assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話'] }, row), false);
 }
 // ---- 緊急預備金：這個月還沒過完就不拿來平均
 {
@@ -541,7 +541,7 @@ console.log('stock backup ok');
   const row = (desc, main, sub, date = '2030-05-01') => ({ desc, main, sub, date });
   const m = E.catModel([row('午餐 滷肉飯', '餐飲', '正餐'), row('雞腿飯', '餐飲', '正餐'), row('無糖綠茶', '餐飲', '飲料'), row('Uber 飲料', '餐飲', '飲料'), row('機車加油', '交通與車輛', '油資'), row('加油 95', '交通與車輛', '油資'), row('衛生紙', '日常生活', '日用品'), row('牙膏 衛生紙', '日常生活', '日用品')]);
   const g = d => { const x = E.guessCat(m, d, '2030-05-10'); return x && [x.main, x.sub]; };
-  assert.deepStrictEqual(g('豬扒飯'), ['餐飲', '正餐'], '沒記過也能從「飯」猜'); assert.deepStrictEqual(g('加油'), ['交通與車輛', '油資']); assert.deepStrictEqual(g('ｕｂｅｒ 飲料'), ['餐飲', '飲料'], '全形也認得');
+  assert.deepStrictEqual(g('雞排飯'), ['餐飲', '正餐'], '沒記過也能從「飯」猜'); assert.deepStrictEqual(g('加油'), ['交通與車輛', '油資']); assert.deepStrictEqual(g('ｕｂｅｒ 飲料'), ['餐飲', '飲料'], '全形也認得');
   assert.deepStrictEqual(g('衛生紙×3'), ['日常生活', '日用品']); assert.strictEqual(g('電影票'), null, '完全沒線索就不猜'); assert.strictEqual(g(''), null); assert.strictEqual(E.guessCat(E.catModel([]), '飯', '2030-05-10'), null);
   const moved = E.catModel([row('月費', '日常生活', null, '2028-01-01'), row('月費', '日常生活', null, '2028-02-01'), row('月費', '數位生產力', '軟體/訂閱', '2030-05-01')]); assert.strictEqual(E.guessCat(moved, '月費', '2030-05-10').main, '數位生產力', '改過分類的話，以最近的為準');
 }

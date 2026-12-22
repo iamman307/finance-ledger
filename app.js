@@ -660,7 +660,7 @@ function mealPlanBlock(m) {
   return `<div class="mealplan"><div class="cats">
       ${cur ? `<div class="cat" style="grid-template-columns:7.5em 1fr 9.5em"><span>今天日常</span><span class="bar"><i style="width:${Math.min(100, st.today / st.daily * 100).toFixed(1)}%;background:${st.today > st.daily ? 'var(--warn)' : 'var(--income)'}"></i></span><span class="amt num">${fmt(st.today)}<span class="sub">／${fmt(st.daily)}</span></span></div>` : ''}
       <button type="button" class="cat linkbtn" style="color:inherit;font-weight:400;grid-template-columns:7.5em 1fr 9.5em" data-act="mealdays"><span>本月加菜</span><span class="bar" style="position:relative"><i style="width:${Math.min(100, r * 100).toFixed(1)}%;background:${cls}"></i>${cur ? `<b style="position:absolute;top:-3px;bottom:-3px;left:${(dayFrac * 100).toFixed(1)}%;width:2px;background:var(--ink-2)"></b>` : ''}</span><span class="amt num">${fmt(st.extra)}<span class="sub">／${fmt(st.extraCap)}</span></span></button></div>
-    <div class="sub">日常每天上限 ${fmt(st.daily)}，超過的部分算加菜（${st.overDays} 天）。日常平均每天 ${fmt(Math.round((st.normal + st.allowance) / st.elapsed))}${st.allowance ? `，含${esc(plan.allowanceSub || '青穎餐費')} ${fmt(st.allowance)}` : ''}。</div></div>`;
+    <div class="sub">日常每天上限 ${fmt(st.daily)}，超過的部分算加菜（${st.overDays} 天）。日常平均每天 ${fmt(Math.round((st.normal + st.allowance) / st.elapsed))}${st.allowance ? `，含${esc(plan.allowanceSub || '伴侶餐費')} ${fmt(st.allowance)}` : ''}。</div></div>`;
 }
 function sheetMealDays() {
   const plan = MC(S.month).mealPlan; const st = E.mealPlanStatus(S.res.ledger, plan, S.month, todayISO()); if (!st) return;
@@ -818,7 +818,7 @@ function budgetHint() {
   const bs = E.budgetStatus(S.res.ledger, MC(d.slice(0, 7)).budgets || [], d.slice(0, 7)).filter(b => E.budgetMatch(b, probe));
   const plan = MC(d.slice(0, 7)).mealPlan;
   const mp = E.mealPlanProbe(E.mealPlanStatus(S.res.ledger, plan, d.slice(0, 7), todayISO()), plan, { ...probe, date: d, month: d.slice(0, 7), amount: amt, type: 'Expense', dup: 0 });
-  const mealPill = !mp ? '' : mp.allowance ? `<span class="pill ok">${esc(plan.allowanceSub || '青穎餐費')}：算日常，不算加菜</span>`
+  const mealPill = !mp ? '' : mp.allowance ? `<span class="pill ok">${esc(plan.allowanceSub || '伴侶餐費')}：算日常，不算加菜</span>`
     : `<span class="pill ${mp.after > plan.daily ? 'warn' : 'ok'}">當天日常 ${fmt(mp.after)}／${fmt(plan.daily)}</span>${mp.add > 0 || mp.extraLeft < 0 ? ` <span class="pill ${mp.extraLeft < 0 ? 'bad' : mp.extraLeft < plan.extra * 0.2 ? 'warn' : 'ok'}">加菜 ${mp.add ? '用掉 ' + fmt(mp.add) + '，' : ''}本月剩 ${fmt(mp.extraLeft)}</span>` : ''}`;
   return mealPill + (mealPill && bs.length ? ' ' : '') + bs.map(b => { const left = b.left - amt; return `<span class="pill ${left < 0 ? 'bad' : left < b.amount * 0.2 ? 'warn' : 'ok'}">${esc(b.name)} ${amt ? '記下後' : ''}剩 ${fmt(left)}</span>`; }).join(' ');
 }
@@ -834,7 +834,7 @@ function sheetBudget() {
   openSheet(`<h3>每月預算</h3>
     <div class="panel" style="padding:12px;background:var(--paper)"><b>餐費額度</b><div class="sub">同一天外食合計在「日常上限」以內算日常，超過的部分從「每月加菜」扣。食材不算外食。</div>
       <div class="fields2"><div class="field"><label for="mp-daily">日常每天上限（兩人）</label><input id="mp-daily" inputmode="numeric" value="${mp.daily ?? ''}" placeholder="例如 800；留空＝不用"></div><div class="field"><label for="mp-extra">每月加菜額度</label><input id="mp-extra" inputmode="numeric" value="${mp.extra ?? ''}" placeholder="例如 6000"></div></div>
-      <div class="field"><label for="mp-allow">伴侶餐費零用金的細項</label><input id="mp-allow" value="${esc(mp.allowanceSub || '青穎餐費')}"></div></div>
+      <div class="field"><label for="mp-allow">伴侶餐費零用金的細項</label><input id="mp-allow" value="${esc(mp.allowanceSub || '伴侶餐費')}"></div></div>
     <div class="sub">同一筆可以同時算進兩個預算，例如「身體保養」也會算進「娛樂」。關鍵字用頓號、逗號或空格隔開，不分大小寫。</div>
     <div id="budgetrows" style="display:grid;gap:10px">${bs.map(row).join('')}</div>
     <button class="btn small" data-act="budgetadd">＋ 新增預算</button>
@@ -2050,7 +2050,7 @@ function guessReceipt() {
     const desc = (($('#q-desc') || {}).value || '').trim();
     const hit = desc ? S.manual.filter(m => (m.desc || '').trim() === desc && E.RECEIPTS.includes(m.receipt)).sort((a, b) => String(a.createdAt || a.date).localeCompare(String(b.createdAt || b.date))).pop() : null;
     if (hit) r = hit.receipt;
-    else if (NO_RECEIPT_MAINS.includes(Q.main) || (S.config.payrollAccounts || []).includes(Q.account) || (S.config.mealPlan && Q.sub === (S.config.mealPlan.allowanceSub || '青穎餐費'))) r = 'none';
+    else if (NO_RECEIPT_MAINS.includes(Q.main) || (S.config.payrollAccounts || []).includes(Q.account) || (S.config.mealPlan && Q.sub === (S.config.mealPlan.allowanceSub || '伴侶餐費'))) r = 'none';
   }
   if (r !== Q.receipt) { Q.receipt = r; renderReceiptBtn(); }
 }
@@ -2603,7 +2603,7 @@ document.addEventListener('click', async e => {
     catch (err) { if (t.closest('.sheet')) sheetToken(err.message); else renderSetup(err.message); }
   }
   else if (a === 'ghfix') sheetToken();
-  else if (a === 'ghlogout') { const left = S.db ? S.db.pendingOps().length : 0; if (t.dataset.confirm) { try { localStorage.removeItem(GH_KEY); if (S.db) await S.db.cache.clear(); } catch (_) {} location.reload(); } else { t.dataset.confirm = '1'; t.textContent = left ? `還有 ${left} 筆沒上傳，再登入同一個 repo 會補傳。確認登出？` : '確認登出？（資料仍在 GitHub）'; } }
+  else if (a === 'ghlogout') { const left = S.db ? S.db.pendingOps().length : 0; if (t.dataset.confirm) { try { localStorage.removeItem(GH_KEY); clearDraft(); if (S.db) await S.db.cache.clear(); await caches.delete(SHARE_BOX); } catch (_) {} location.reload(); } else { t.dataset.confirm = '1'; t.textContent = left ? `還有 ${left} 筆沒上傳，再登入同一個 repo 會補傳。確認登出？` : '確認登出？（資料仍在 GitHub）'; } }
   else if (a === 'syncnow') { await S.db.retry(); await S.db.refresh(); toast(S.syncState === 'synced' && !S.db.dirty.size ? '已同步' : '還沒同步成功：' + (S.syncDetail || STATUS_ZH[S.syncState] || '請稍後再試')); }
   else if (a === 'backup') {
     const blob = new Blob([JSON.stringify({ app: 'finance-ledger', exportedAt: new Date().toISOString(), docs: S.db.exportAll() })], { type: 'application/json' });
@@ -2662,7 +2662,7 @@ document.addEventListener('click', async e => {
   else if (a === 'budgetrm') { t.closest('[data-row]').remove(); }
   else if (a === 'budgetsave') {
     const budgets = readBudgetRows(); const num = id => +String(($(id) || {}).value || '').replace(/,/g, '') || 0;
-    const daily = num('#mp-daily'), extra = num('#mp-extra'), allowanceSub = (($('#mp-allow') || {}).value || '').trim() || '青穎餐費';
+    const daily = num('#mp-daily'), extra = num('#mp-extra'), allowanceSub = (($('#mp-allow') || {}).value || '').trim() || '伴侶餐費';
     const mealPlan = daily > 0 ? { ...(S.config.mealPlan || {}), daily, extra, allowanceSub, allowanceKeywords: [allowanceSub] } : null;
     const monthOverrides = freezePast({ budgets, mealPlan });
     if (saveConfig({ budgets, mealPlan, monthOverrides })) { closeSheet(); toast('預設已儲存（過去月份保留原本的額度）'); }
@@ -2699,7 +2699,7 @@ document.addEventListener('dragover', e => { const d = e.target.closest && e.tar
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) d.classList.remove('over'); });
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); } });
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller; // 還沒有＝第一次安裝，那一次 controllerchange 不是換新版
   // 問背景程式是哪一版：畫面已經是新版的話就不用再重新載入
   const swVersion = () => new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = e => ok(e.data); setTimeout(() => ok(null), 800); if (sw.controller) sw.controller.postMessage('version', [c.port2]); else ok(null); });

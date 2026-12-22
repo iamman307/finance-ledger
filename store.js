@@ -98,7 +98,7 @@
       get: path => kv.get(pre + path).catch(() => null),
       put: (path, v) => quiet(kv.put(pre + path, v)),
       del: path => quiet(kv.del(pre + path)),
-      async clear() { for (const path of (await this.all()).keys()) await this.del(path); },
+      async clear() { for (const k of Object.keys(await kv.all().catch(() => ({})))) await quiet(kv.del(k)); }, // 登出：這台裝置存的全部清掉，包括以前連過的別的 repo
     };
   }
 
