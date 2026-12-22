@@ -79,6 +79,8 @@
       this.subs = new Set();
       this.dirty = new Map();     // repo path -> [{op, path, data}]
       this.timer = null; this.flushing = null;
+      this.epoch = 0;             // 每次自己存檔成功就 +1：同步檢查途中變了，代表拿到的可能是存檔前的內容
+      this.replaced = new Map();  // 'path|sha' -> 被自己的存檔換掉的時間（GitHub 剛存完偶爾還會回舊版本）
       this.status = 'idle'; this.onStatus = null;
     }
     setStatus(s, detail) { this.status = s; if (this.onStatus) this.onStatus(s, detail); }
@@ -165,26 +167,34 @@
       this.emit(); return n;
     }
     async refresh() { // pick up edits made on another device
-      const busy = () => this.dirty.size > 0 || !!this.flushing;
+      const epoch = this.epoch;
+      const busy = () => this.dirty.size > 0 || !!this.flushing || this.epoch !== epoch;
       if (busy()) return;
+      // 自己剛存過的檔案，一分鐘內又讀到存檔前的版本＝GitHub 還沒更新完，不是別台裝置改的。套用的話，剛記的帳會從畫面上消失
+      const old = (path, sha) => Date.now() - (this.replaced.get(path + '|' + sha) || 0) < 60000;
+      let sawOld = false;
       try {
         // 帶 If-None-Match：沒變的話 GitHub 回 304，不用重新下載整份（也不算 rate limit）
         const meta = await this.api(`/contents/state.json?ref=${encodeURIComponent(this.branch)}`, { etag: 'state.json' });
         let changed = false;
-        if (meta && !meta.notModified && meta.sha !== this.files.get('state.json')) {
+        if (busy()) return;
+        if (meta && !meta.notModified && old('state.json', meta.sha)) sawOld = true;
+        else if (meta && !meta.notModified && meta.sha !== this.files.get('state.json')) {
           const text = await this.textOf(meta);
           // 等網路的這段時間記了新的帳：這次先不套用，存完之後下一次 refresh 再拿（不然會把剛記的蓋掉）
           if (busy()) return;
           this.files.set('state.json', meta.sha); this.ingest('state.json', text); cachePut('state.json', { sha: meta.sha, text }); changed = true;
         }
-        if (meta && !meta.notModified) this.commitEtag('state.json', meta);
+        if (meta && !meta.notModified && !sawOld) this.commitEtag('state.json', meta);
         const list = await this.api(`/contents/raw?ref=${encodeURIComponent(this.branch)}`, { etag: 'raw/' });
+        let oldList = false;
         if (list && !list.notModified) for (const f of list) if (f.type === 'file' && f.sha !== this.files.get(f.path)) {
+          if (old(f.path, f.sha)) { oldList = true; continue; }
           const r = await this.readFile(f.path, f.sha);
           if (busy()) { if (changed) this.emit(); return; }
           if (r) { this.files.set(f.path, r.sha); this.ingest(f.path, r.text); changed = true; }
         }
-        if (list && !list.notModified) this.commitEtag('raw/', list);
+        if (list && !list.notModified && !oldList) this.commitEtag('raw/', list);
         this.setStatus('synced');
         if (changed) this.emit();
       } catch (e) { this.setStatus('offline', e.message); }
@@ -215,6 +225,8 @@
     }
     fileOf(path) { const [col, id] = path.split('/'); return col === 'raw' ? rawFileOf(id) : 'state.json'; }
     write(op, path, data) {
+      // 最後一道防線：手動記的帳一定要有日期和金額，不然會把原本好好的一筆蓋成空殼
+      if (op === 'set' && path.startsWith('manual/') && !GitStore.validManual(data)) throw new StoreError('invalid', '這筆缺少日期或金額，沒有儲存');
       if (op === 'set') this.docs.set(path, data); else this.docs.delete(path);
       const file = this.fileOf(path);
       if (!this.dirty.has(file)) this.dirty.set(file, []);
@@ -228,19 +240,28 @@
         this.timer = setTimeout(() => this.flush(), 700);
       });
     }
+    static validManual(d) { return !!(d && /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') && typeof d.amount === 'number' && isFinite(d.amount)); }
     // 把還沒存上 GitHub 的編輯（送出中的 inflight＋排隊中的 dirty）重新套到 docs 上，舊的先、新的後
     replayPending(file) {
       const ops = [...(this.inflight || []), ...(this.dirty.get(file) || [])].filter(o => this.fileOf(o.path) === file);
       for (const o of ops) { if (o.op === 'set') this.docs.set(o.path, o.data); else this.docs.delete(o.path); }
     }
+    // 還沒上傳的編輯存在這台裝置，依資料 repo 分開放：登出換 repo 時不會跑進別的帳本。
+    // pendingKept＝false 代表這台裝置存不下（空間滿了），只在記憶體裡，關掉 App 會掉
+    get pendingKey() { return `fin.pending:${this.owner}/${this.repo}`; }
+    pendingOps() { return [...(this.inflight || []), ...[...this.dirty.values()].flat()]; }
     persistPending() {
       try {
-        const all = [...this.dirty.values()].flat().concat(this.inflight || []);
-        if (all.length) localStorage.setItem('fin.pending', JSON.stringify(all)); else localStorage.removeItem('fin.pending');
-      } catch (e) { /* storage full or blocked: edits stay in memory only */ }
+        const all = this.pendingOps();
+        if (all.length) localStorage.setItem(this.pendingKey, JSON.stringify(all)); else localStorage.removeItem(this.pendingKey);
+        this.pendingKept = true;
+      } catch (e) { this.pendingKept = false; }
     }
     restorePending() {
-      let ops = []; try { ops = JSON.parse(localStorage.getItem('fin.pending') || '[]'); } catch (e) {}
+      const read = k => { try { const x = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
+      const old = read('fin.pending'); // 1.24.5 以前沒有分 repo，更新後第一次打開還是同一個 repo
+      const ops = [...old, ...read(this.pendingKey)].filter(o => o && (o.op !== 'set' || !String(o.path).startsWith('manual/') || GitStore.validManual(o.data)));
+      if (old.length) { try { localStorage.setItem(this.pendingKey, JSON.stringify(ops)); localStorage.removeItem('fin.pending'); } catch (e) { /* 下次再搬 */ } }
       if (!ops.length) return 0;
       for (const o of ops) {
         if (o.op === 'set') this.docs.set(o.path, o.data); else this.docs.delete(o.path);
@@ -280,8 +301,11 @@
                 const body = { message: `${file === 'state.json' ? '更新設定與編輯' : '匯入 ' + file}`, content: b64encode(text), branch: this.branch };
                 if (sha) body.sha = sha;
                 const r = await this.api(`/contents/${file}`, { method: 'PUT', body: JSON.stringify(body) });
+                if (sha && sha !== r.content.sha) this.replaced.set(file + '|' + sha, Date.now());
+                this.replaced.delete(file + '|' + r.content.sha);
                 this.files.set(file, r.content.sha); cachePut(file, { sha: r.content.sha, text });
               }
+              this.epoch++;
               break;
             } catch (e) {
               if (e.code !== 'conflict' || attempt === 3) {
@@ -292,6 +316,7 @@
                 waiters.forEach(w => w.reject(e)); this.flushing = null; return;
               }
               // someone else (the other device) changed this file: reload it and replay our edits on top
+              if (attempt) await new Promise(k => setTimeout(k, 400 * attempt)); // 剛存完的內容 GitHub 可能還沒更新，隔一下再讀
               const r = await this.readFile(file, null);
               if (r) { this.files.set(file, r.sha); this.ingest(file, r.text); } else this.files.delete(file);
               this.replayPending(file); // 這一批，加上重新讀檔期間又記的（在 this.dirty），都要重新套回去
@@ -318,23 +343,40 @@
       return kept;
     }
     async flushPhotos() {
-      if (this.photoFlushing) return this.photoFlushing;
+      if (this.photoFlushing) { this.photoAgain = true; return this.photoFlushing; } // 正在傳：傳完再看一次有沒有新拍的
       this.photoFlushing = (async () => {
-        let saved = {}; try { saved = await this.photoq.all(); } catch (e) {}
-        const q = { ...(this.memPhotos || {}), ...saved };
-        for (const [path, b64] of Object.entries(q)) {
-          try {
-            const exists = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
-            if (!exists) await this.api(`/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `收據照片 ${path.split('/').pop()}`, content: b64, branch: this.branch }) });
+        const skip = new Set(); // 這一輪傳不上去的，下次再試，不要擋住後面的
+        if (this.dirty.size) await this.flush(); // 帳比照片重要，先存帳
+        do {
+          this.photoAgain = false;
+          let saved = {}; try { saved = await this.photoq.all(); } catch (e) {}
+          const q = { ...(this.memPhotos || {}), ...saved };
+          for (const [path, b64] of Object.entries(q)) {
+            if (skip.has(path)) continue;
+            try { await this.putPhoto(path, b64); }
+            catch (e) { if (e.code !== 'conflict') return; skip.add(path); continue; } // 沒網路或 token 有問題：全部等下次
             await this.photoq.del(path).catch(() => {});
             if (this.memPhotos) delete this.memPhotos[path];
-          } catch (e) { break; }
-        }
+          }
+        } while (this.photoAgain);
       })();
       try { await this.photoFlushing; } finally { this.photoFlushing = null; }
     }
+    // 照片和帳同時存會撞在一起（GitHub 回 409）：先讓帳存完，撞到就隔一下再試
+    async putPhoto(path, b64) {
+      for (let attempt = 0; ; attempt++) {
+        if (this.flushing) await this.flushing.catch(() => {});
+        const exists = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
+        if (exists) return;
+        try { await this.api(`/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `收據照片 ${path.split('/').pop()}`, content: b64, branch: this.branch }) }); return; }
+        catch (e) { if (e.code !== 'conflict' || attempt >= 3) throw e; await new Promise(k => setTimeout(k, 300 * (attempt + 1))); }
+      }
+    }
     async pendingPhotos() { let saved = {}; try { saved = await this.photoq.all(); } catch (e) {} return Object.keys({ ...(this.memPhotos || {}), ...saved }).length; }
     async photoUrl(path) {
+      try { return await this.readPhoto(path); } catch (e) { throw e.code ? e : new StoreError('offline', '沒有網路，之前上傳的照片暫時看不到'); }
+    }
+    async readPhoto(path) {
       this.photoUrls ||= new Map();
       if (this.photoUrls.has(path)) return this.photoUrls.get(path);
       let local = (this.memPhotos || {})[path];
@@ -352,8 +394,13 @@
     async deletePhoto(path) {
       await this.photoq.del(path).catch(() => {});
       if (this.memPhotos) delete this.memPhotos[path];
-      const meta = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
-      if (meta && meta.sha) await this.api(`/contents/${path}`, { method: 'DELETE', body: JSON.stringify({ message: `刪除照片 ${path.split('/').pop()}`, sha: meta.sha, branch: this.branch }) });
+      if (this.dirty.size || this.flushing) await this.flush(); // 先把「這筆不再有這張照片」存好，再刪檔案
+      for (let attempt = 0; ; attempt++) {
+        const meta = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
+        if (!meta || !meta.sha) return;
+        try { await this.api(`/contents/${path}`, { method: 'DELETE', body: JSON.stringify({ message: `刪除照片 ${path.split('/').pop()}`, sha: meta.sha, branch: this.branch }) }); return; }
+        catch (e) { if (e.code !== 'conflict' || attempt >= 3) throw e; await new Promise(k => setTimeout(k, 300 * (attempt + 1))); }
+      }
     }
     retry() { this.flushPhotos().catch(() => {}); if (this.dirty.size) return this.flush(); return Promise.resolve(); }
     exportAll() { return Object.fromEntries(this.docs); }

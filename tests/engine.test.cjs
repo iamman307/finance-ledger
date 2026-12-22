@@ -473,3 +473,39 @@ console.log('einvoice index ok');
   assert.deepStrictEqual([it.qty, it.price, it.amount], [1, 0, 100]);
 }
 console.log('einvoice blanks ok');
+
+// ---- 手動記的收入：現金的一直算；存進銀行的在那個月明細匯入前先算，匯入後換成銀行那筆，不重複
+{
+  const cfg = { bankStart: '2030-01-01', cardAccount: '玉山 unicard', textRules: [{ desc: '薪資', flow: 'Inflow', bankType: 'SalaryIncome', txType: 'Income' }] };
+  const inc = (id, account, date, amount) => ({ id, date, amount, desc: id, account, txType: 'Income', main: '收入' });
+  const manual = [inc('cash', '現金', '2030-05-03', 1500), inc('salary', '玉山', '2030-05-05', 40000), inc('next', '玉山', '2030-06-05', 40000)];
+  const bank = { kind: 'bank', account: '玉山', acctNo: '1', file: '2030-05_玉山.xlsx', month: '2030-05', rows: [{ date: '2030-05-05', time: '090000', desc: '薪資', in: 40000, out: 0 }] };
+  const inLedger = files => E.compute({ files, config: cfg, ovr: [], manual }).ledger.filter(r => r.type === 'Income').map(r => r.src + ':' + (r.manualId || r.bill)).sort();
+  assert.deepStrictEqual(inLedger([]), ['MANUAL:cash', 'MANUAL:next', 'MANUAL:salary']);
+  assert.deepStrictEqual(inLedger([bank]), ['BANK:SalaryIncome', 'MANUAL:cash', 'MANUAL:next'], '五月明細匯入後，手動的五月薪水換成銀行那筆');
+}
+// ---- 一月：用去年底的資料推估今年，不能整個空掉
+{
+  const L = []; for (const m of ['2029-10', '2029-11', '2029-12']) L.push({ month: m, date: m + '-05', include: 1, dup: 0, type: 'Expense', life: 1, amount: 9000, main: '住房', sub: '房租', desc: '房租', fixed: '固定' }, { month: m, date: m + '-06', include: 1, dup: 0, type: 'Income', bill: 'SalaryIncome', src: 'BANK', amount: 40000 });
+  L.push({ month: '2030-01', date: '2030-01-02', include: 1, dup: 0, type: 'Expense', life: 1, amount: 100 });
+  const p = E.projectYear(L, [], '2030', '2029-12');
+  assert.deepStrictEqual([p.actualMonths, p.restMonths, p.regInc, p.exp], [0, 12, 40000, 9000]);
+  assert.strictEqual(E.recurring(L, '2029-12', []).length, 1);
+}
+// ---- 關鍵字：空格、頓號、加號都是分隔，不分大小寫
+{
+  assert.deepStrictEqual(E.kwList(['電話 Claude irent', '富邦+媽媽代墊']), ['電話', 'Claude', 'irent', '富邦', '媽媽代墊']);
+  assert.deepStrictEqual(E.kwList('按摩、采耳, 美甲'), ['按摩', '采耳', '美甲']); assert.deepStrictEqual(E.kwList(null), []);
+  const row = { type: 'Expense', life: 1, include: 1, desc: 'CLAUDE 月費', main: '日常生活' };
+  assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話 Claude irent'] }, row), true); assert.strictEqual(E.budgetMatch({ main: '數位生產力', keywords: ['電話'] }, row), false);
+}
+// ---- 緊急預備金：這個月還沒過完就不拿來平均
+{
+  const r = (m, amount) => ({ month: m, include: 1, type: 'Expense', life: 1, essential: '必要', amount });
+  const L = [r('2030-03', 30000), r('2030-04', 30000), r('2030-05', 3000)], nw = { '2030-05': { 緊急預備金: 60000 } };
+  assert.strictEqual(E.emergencyMonths(L, nw, '2030-05', [], '2030-05-04').avgEssential, 30000);
+  assert.strictEqual(E.emergencyMonths(L, nw, '2030-05', [], '2030-06-01').avgEssential, 21000, '過完的月份照算');
+}
+// ---- 存檔時間（UTC）換成當地日期
+assert.strictEqual(E.util.localDate(new Date(2030, 4, 1, 0, 30)), '2030-05-01'); assert.strictEqual(E.util.localDate('不是時間'), ''); assert.strictEqual(E.util.localDate(null), '');
+console.log('bugfix round 2026-12 ok');

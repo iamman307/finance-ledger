@@ -47,6 +47,7 @@ header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; 
 .monthpick { display: flex; align-items: center; gap: 4px; background: var(--sheet); border: 1px solid var(--rule-2); border-radius: 999px; padding: 2px; }
 .monthpick button { border: 0; background: none; width: 34px; height: 34px; border-radius: 999px; cursor: pointer; font-size: 18px; color: var(--ink-2); }
 .monthpick button:hover { background: var(--accent-soft); color: var(--accent); }
+.monthpick button:disabled { opacity: .3; cursor: default; background: none; color: var(--ink-2); }
 .monthpick select { border: 0; background: none; font-weight: 700; padding: 4px 2px; cursor: pointer; }
 nav.tabs { display: flex; gap: 2px; }
 nav.tabs button { border: 0; background: none; padding: 8px 12px; border-radius: 10px; cursor: pointer; color: var(--ink-2); font-weight: 500; display: flex; align-items: center; gap: 6px; position: relative; }
@@ -172,7 +173,7 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 .filelist .f .e { grid-column: 1 / -1; color: var(--neg); font-size: 12px; }
 .mono { font-family: var(--f-num); font-size: 12px; }
 .callout { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 10px 12px; border-radius: 0 10px 10px 0; font-size: 13px; }
-@media (prefers-reduced-motion: no-preference) { .panel, .kpis { animation: rise .35s ease both; } @keyframes rise { from { transform: translateY(4px); opacity: .6; } to { transform: none; opacity: 1; } } }
+@media (prefers-reduced-motion: no-preference) { #view.enter .panel, #view.enter .kpis { animation: rise .35s ease both; } @keyframes rise { from { transform: translateY(4px); opacity: .6; } to { transform: none; opacity: 1; } } }
 #fab { position: fixed; z-index: 40; right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); width: 58px; height: 58px; border-radius: 18px; border: 0; background: var(--accent); color: var(--sheet); box-shadow: var(--shadow); display: grid; place-items: center; cursor: pointer; }
 #fab svg { width: 26px; height: 26px; }
 #fab { transition: transform .2s ease, opacity .2s ease; }
@@ -242,8 +243,8 @@ details.more > summary { padding: 10px 0 2px; color: var(--accent); cursor: poin
 <div id="sheet-root"></div>
 <div id="toast-root"></div>
 
-<script src="./engine.js?v=1.24.5"></script>
-<script src="./store.js?v=1.24.5"></script>
-<script src="./app.js?v=1.24.5"></script>
+<script src="./engine.js?v=1.24.6"></script>
+<script src="./store.js?v=1.24.6"></script>
+<script src="./app.js?v=1.24.6"></script>
 </body>
 </html>
