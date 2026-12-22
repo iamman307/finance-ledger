@@ -96,7 +96,8 @@ h2 { font-size: 15px; margin: 0; letter-spacing: .04em; color: var(--ink-2); fon
 .btn.danger { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 40%, var(--rule-2)); }
 .btn.small { padding: 4px 10px; font-size: 13px; border-radius: 8px; }
 .btn:disabled { opacity: .5; cursor: default; }
-.linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-weight: 500; }
+.linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 7px 0; margin: -7px 0; font-weight: 500; } /* 上下多留 7px 好按，位置不變 */
+.cat.linkbtn { padding: 4px 0; margin: -4px 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* bars */
 .cats { display: grid; gap: 8px; }
@@ -104,6 +105,8 @@ h2 { font-size: 15px; margin: 0; letter-spacing: .04em; color: var(--ink-2); fon
 .cat .bar { height: 10px; background: var(--rule); border-radius: 0 4px 4px 0; overflow: hidden; }
 .cat .bar i { display: block; height: 100%; background: var(--expense); border-radius: 0 4px 4px 0; }
 .cat .amt { min-width: 6.5em; text-align: right; }
+.cats.d4 .cat { grid-template-columns: 7.5em 1fr auto 5em; gap: 8px; } .cats.d4 .amt { min-width: 4.6em; }
+.dif { font-size: 12px; text-align: right; color: var(--ink-3); } .dif.up { color: var(--warn); } .dif.down { color: var(--ok); }
 /* chart */
 .chart { position: relative; }
 .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
@@ -280,8 +283,8 @@ details.more > summary { padding: 10px 0 2px; color: var(--accent); cursor: poin
 <div id="sheet-root"></div>
 <div id="toast-root"></div>
 
-<script src="./engine.js?v=1.28.0"></script>
-<script src="./store.js?v=1.28.0"></script>
-<script src="./app.js?v=1.28.0"></script>
+<script src="./engine.js?v=1.29.0"></script>
+<script src="./store.js?v=1.29.0"></script>
+<script src="./app.js?v=1.29.0"></script>
 </body>
 </html>

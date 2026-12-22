@@ -1210,6 +1210,53 @@
     return out;
   };
 
+  // ------------------------------------------------------------ 收過、還過的代墊
+  // 同一次記的（同一個時間、同一個人）併成一組，記錯可以整組撤銷。how：現金、轉帳（對到哪天的明細）、互抵
+  E.settleHistory = function (res, ovr) {
+    const recv = new Map(res.receivables.map(r => [r.key, r])), pay = new Map((res.payables || []).map(p => [p.key, p]));
+    const bank = new Map(res.bank.map(b => [b.key, b])), app = new Map([...res.app, ...(res.card || [])].map(a => [a.key, a])), wired = new Map(res.bank.filter(b => b.settledBy).map(b => [b.settledBy, b])), g = new Map();
+    const md = d => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+    for (const o of ovr) {
+      if (o.kind !== 'settle' && o.kind !== 'paysettle') continue;
+      const mine = o.kind === 'settle', src = mine ? recv.get(o.recvKey) : pay.get(o.payKey), who = o.who || (src && src.who) || '', tx = txt(o.txKey), amt = +o.amount || 0, k = (o.createdAt || o._id) + '|' + who;
+      const x = g.get(k) || { id: k, at: o.createdAt || '', who, ids: [], got: 0, paid: 0, offR: 0, offP: 0, items: [], how: [], trips: [] }; g.set(k, x);
+      x.ids.push(o._id); x.items.push({ desc: src ? src.desc || '' : '', amount: amt, mine });
+      if (src && src.trip && !x.trips.includes(src.trip)) x.trips.push(src.trip);
+      const off = tx.startsWith('offset:'); x[off ? (mine ? 'offR' : 'offP') : mine ? 'got' : 'paid'] += amt;
+      const hit = bank.get(tx) || wired.get(tx) || app.get(tx);
+      const how = off ? '互抵' : tx.startsWith('cash:') ? '現金' : hit ? `轉帳（${md(hit.date)} 那筆）` : tx.startsWith('bank:') ? '轉帳（等銀行明細）' : '其他紀錄';
+      if (!x.how.includes(how)) x.how.push(how);
+    }
+    const r2 = n => Math.round(n * 100) / 100;
+    return [...g.values()].map(({ offR, offP, ...x }) => ({ ...x, got: r2(x.got), paid: r2(x.paid), offset: r2(Math.max(offR, offP)) })).sort((a, b) => b.at.localeCompare(a.at));
+  };
+  // 傳給對方看的明細。recv：我先付的；pay：對方先付的；[{ date, desc, amount }]。描述裡括號內的備註不帶出去
+  E.settleText = function ({ title, recv = [], pay = [] }) {
+    const n = v => Math.round(v).toLocaleString('en-US'), sum = l => l.reduce((a, x) => a + x.amount, 0);
+    const clean = d => { let s = txt(d), p; do { p = s; s = s.replace(/[（(][^（）()]*[）)]/g, ''); } while (s !== p); s = s.replace(/\s+/g, ' ').trim() || txt(d); return s.length > 30 ? s.slice(0, 29) + '…' : s; };
+    const lines = l => l.slice().sort((a, b) => a.date.localeCompare(b.date)).map(x => `${+x.date.slice(5, 7)}/${+x.date.slice(8)} ${clean(x.desc)} ${n(x.amount)}`);
+    const out = [title, ''], net = sum(recv) - sum(pay);
+    if (recv.length && pay.length) out.push('我先付的：', ...lines(recv), `小計 ${n(sum(recv))}`, '', '你先付的：', ...lines(pay), `小計 ${n(sum(pay))}`, '', Math.abs(net) < 0.5 ? '互抵後剛好兩清' : `互抵後${net > 0 ? '你要給我' : '我要給你'} ${n(Math.abs(net))} 元`);
+    else out.push(...lines(recv.length ? recv : pay), '', `${recv.length ? '你要給我' : '我要給你'} ${n(Math.abs(net))} 元`);
+    return out.join('\n');
+  };
+
+  // ------------------------------------------------------------ 跟以前比
+  // 變動支出跟上個月同一天為止比（旅行另外算，不然出國那個月會差很多）
+  E.paceVsLast = function (ledger, m, today) {
+    const day = +today.slice(8), prev = addMonths(m, -1), pd = Math.min(day, E.util.monthDays(prev));
+    const sum = (mm, d) => ledger.reduce((a, r) => a + (r.month === mm && +r.date.slice(8) <= d && r.type === 'Expense' && r.life === 1 && r.include === 1 && r.fixed !== '固定' && !r.trip ? r.amount : 0), 0);
+    if (today.slice(0, 7) !== m || !ledger.some(r => r.month === prev && r.type === 'Expense' && r.include === 1)) return null;
+    const cur = sum(m, day), last = sum(prev, pd); return { cur, last, diff: cur - last, prev, day: pd };
+  };
+  // 每個主分類跟前 n 個月平均差多少。那幾個月至少要有兩個月有帳
+  E.catShift = function (ledger, m, n = 3) {
+    const months = Array.from({ length: n }, (_, i) => addMonths(m, -i - 1)), has = new Set(), cur = {}, avg = {};
+    for (const r of ledger) if (r.type === 'Expense' && r.life === 1 && r.include === 1 && r.main) { if (r.month === m) cur[r.main] = (cur[r.main] || 0) + r.amount; else if (months.includes(r.month)) { has.add(r.month); avg[r.main] = (avg[r.main] || 0) + r.amount; } }
+    if (has.size < 2) return null;
+    const out = {}; for (const k of new Set([...Object.keys(cur), ...Object.keys(avg)])) { const a = (avg[k] || 0) / has.size; out[k] = { cur: cur[k] || 0, avg: Math.round(a), diff: Math.round((cur[k] || 0) - a) }; } return out;
+  };
+
   // ------------------------------------------------------------ 從描述猜分類
   // 拿以前記過的帳比字：完整的詞、兩個字一組、最後一個字（飯、麵、茶…）。越少見的字越有參考價值，越近期的帳分量越重。
   // 只是先幫忙選好，畫面會標「猜的」；把握不夠就不猜。
