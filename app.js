@@ -49,6 +49,8 @@ function monthsAvailable() {
   return [...set].filter(Boolean).sort();
 }
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// 版本號：從 index.html 載入 app.js 的 ?v= 讀（改版腳本會一起改），不用另外維護
+const APP_VERSION = (() => { try { const el = document.querySelector('script[src*="app.js"]'); return el ? new URL(el.src, location.href).searchParams.get('v') : null; } catch (e) { return null; } })();
 const GH_KEY = 'fin.gh';
 function ghSettings() { try { return JSON.parse(localStorage.getItem(GH_KEY) || 'null'); } catch (e) { return null; } }
 const STATUS_ZH = { loading: '讀取中…', saving: '儲存中…', synced: '已同步', offline: '離線（顯示上次的資料）', error: '儲存失敗', idle: '' };
@@ -911,6 +913,7 @@ function viewData() {
   <section class="panel"><header><h2>同步與備份</h2><span class="pill ${S.syncState === 'synced' ? 'ok' : S.syncState === 'error' ? 'bad' : 'warn'}">${STATUS_ZH[S.syncState] || '—'}</span></header>
     <div class="sub">資料 repo：<span class="mono">${esc((ghSettings() || {}).owner || '')}/${esc((ghSettings() || {}).repo || '')}</span>${S.syncDetail && S.syncState !== 'synced' ? '・' + esc(S.syncDetail) : ''}</div>
     <div class="toolbar"><button class="btn small" data-act="syncnow">立即同步</button><button class="btn small" data-act="backup">下載完整備份 JSON</button><label class="btn small" for="restore-file">從備份還原</label><input id="restore-file" type="file" accept=".json" hidden><button class="btn small danger" data-act="ghlogout">這台裝置登出</button></div>
+    <div class="sub">家計帳簿 <span class="num">${esc(APP_VERSION || '—')}</span></div>
   </section>
   ${categoryPanel()}
   ${cp.length ? `<section class="panel"><header><h2>你新增的對手方規則</h2></header><div class="list">${cp.map(o => `<div class="row" style="cursor:default"><span><span class="t">${esc(o.name || o.cp)}</span><span class="m mono">${esc(o.cp)}・${TYPE_ZH[o.txType] || o.txType}</span></span><button class="linkbtn" style="color:var(--neg)" data-act="delovr" data-id="${esc(o._id)}">移除</button></div>`).join('')}</div></section>` : ''}`;
