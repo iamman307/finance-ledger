@@ -621,4 +621,17 @@ console.log('history, text & compare ok');
   assert.deepStrictEqual(E.healthCheck({}, [m('a')], [], {}), []);
 }
 console.log('einvoice & health ok');
+{ // 從通知文字抓金額、店名、日期：抓不準就留空
+  const p = s => { const r = E.parsePay(s, '2030-05-14'); return [r.amount, r.shop, r.date, r.card]; };
+  assert.deepStrictEqual(p('您的假假信用卡末四碼0000於05/14 19:03消費NT$120元，商店：假超商-一號店'), [120, '假超商-一號店', '2030-05-14', true]);
+  assert.deepStrictEqual(p('【假銀行】您於 假假福利中心 刷卡 1,234 元，可用額度 NT$88,000'), [1234, '假假福利中心', null, true]);
+  assert.deepStrictEqual(p('２０３０／０５／１２ 於 85假咖啡 消費 ＮＴ＄ 75.00'), [75, '85假咖啡', '2030-05-12', false], '全形也要會讀');
+  assert.deepStrictEqual(p('訂單成立 雞腿飯 $100 飲料 $50 運費 $30 合計 $180'), [180, null, null, false]);
+  assert.deepStrictEqual(p('A $100 B $50'), [null, null, null, false], '不知道是哪個就不填'); assert.deepStrictEqual(p('餘額 3,000 元，恭喜獲得回饋 NT$50'), [null, null, null, false]);
+  assert.strictEqual(p('12/31 消費金額:2,500')[2], null, '太久以前的日期不採用'); assert.deepStrictEqual(p(''), [null, null, null, false]);
+  assert.deepStrictEqual(p('您在「假全店」消費 NT$59'), [59, '假全店', null, false], '引號拿掉'); assert.strictEqual(p('您在 假商店 消費 NT$ 45')[1], '假商店'); assert.strictEqual(p('NT$ 45 特約商店 假超市')[1], '假超市'); assert.deepStrictEqual(p('消費 USD 12.50 (約 NT$ 400)')[0], 400);
+  for (const s of ['US$ 12.50', '日幣 1,200 元', '餘額 3000', 'https://example.com/a1', '回饋 5%']) assert.strictEqual(p(s)[0], null, s + '：外幣、餘額不是台幣花費');
+  assert.deepStrictEqual(p('假午餐 120').slice(0, 2), [120, '假午餐']); assert.deepStrictEqual(p('250 假計程車').slice(0, 2), [250, '假計程車']); assert.strictEqual(p('02/30 消費 NT$10，05/12')[2], '2030-05-12', '不存在的日期跳過');
+}
+console.log('share text ok');
 console.log('settle & fixed ok');

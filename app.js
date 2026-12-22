@@ -6,7 +6,7 @@ const S = { db: null, loaded: { raw: false, cfg: false, ovr: false, manual: fals
   month: null, tab: 'home', q: '', filter: 'all', import: null, flowYear: null };
 try { const t = localStorage.getItem('fin.tab'); if (t) S.tab = t; } catch (e) {}
 // 主畫面圖示長按的捷徑：?go=quick｜camera｜recon｜list…
-const GO = new URLSearchParams(location.search).get('go');
+const GOQ = new URLSearchParams(location.search), GO = GOQ.get('go');
 if (GO && ['home', 'flow', 'recon', 'list', 'assets', 'data'].includes(GO)) S.tab = GO;
 if (GO) history.replaceState(null, '', location.pathname);
 
@@ -182,7 +182,8 @@ function changed() {
   cancelAnimationFrame(pend);
   pend = requestAnimationFrame(() => {
     recompute(); calm('view', render); showSync();
-    if (!S.goDone && S.res && resumeDraft()) S.goDone = true;
+    if (!S.goDone && S.res && incoming()) S.goDone = true;
+    else if (!S.goDone && S.res && resumeDraft()) S.goDone = true;
     else if ((GO === 'quick' || GO === 'camera') && !S.goDone && S.res) { S.goDone = true; sheetQuick(); if (GO === 'camera') setTimeout(() => { const c = $('#q-cam'); if (c) c.click(); }, 300); }
     S.goDone = S.goDone || !!S.res;
   });
@@ -1315,7 +1316,7 @@ function closeTop() { const pv = document.querySelector('.photoview'); if (pv) {
   window.addEventListener('resize', fit); if (vv) vv.addEventListener('resize', fit); document.addEventListener('focusout', () => setTimeout(fit, 0));
 }
 function closeSheet() {
-  if ($('#qform')) clearDraft();
+  if ($('#qform')) { clearDraft(); shared = { list: [], n: 0 }; }
   $('#sheet-root').innerHTML = ''; S.closeAsk = 0; sheetAgain = null;
   if (sheetStack.length) freshen();
   while (sheetStack.length && !$('#sheet-root .sheet')) { const up = sheetStack.pop(); up.again(); const el = $('#sheet-root .sheet'); if (el) el.scrollTop = up.y; } // 上一層已經沒東西可列（例如都結清了）就再往上
@@ -1475,11 +1476,9 @@ function bindManualPhoto(id) {
         msg.textContent = files.length > 1 ? `處理中…（${k + 1}/${files.length}）` : '處理中…';
         const r = await readReceipt(file);
         const path = `photos/${String(body.date).slice(0, 7)}/${body.id || id}-${Date.now().toString(36)}${k}.jpg`;
-        if (!(await S.db.queuePhoto(path, r.photo.b64))) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); list.push(path);
+        await keepPhoto(path, r.photo.b64); list.push(path);
         if (r.invoice && !body.inv) {
-          Object.assign(body, { inv: r.invoice.inv, seller: r.invoice.seller });
-          if (!(body.items || []).length) body.items = r.invoice.items.slice(0, 40).map(i => [i.name, i.qty, i.price]);
-          if (!body.receipt && (body.txType || 'Expense') === 'Expense') body.receipt = 'paper';
+          addInvoice(body, r.invoice);
           if (+r.invoice.amount !== +body.amount) toast(`發票金額 ${fmt(r.invoice.amount)} 跟這筆 ${fmt(body.amount)} 不一樣，要改的話直接改上面的總金額`);
         }
       }
@@ -1780,6 +1779,8 @@ async function scanQRs(img) {
     }
     if (hasLeft() || max >= Math.max(img.width, img.height)) break;
   }
+  // 兩個 QR Code 靠太近會互相干擾：左右各看一半
+  if (!hasLeft()) for (const x of [0, 0.5, 0.25]) { const r = readCanvas(drawScaled(img, 1200, { x: img.width * x, y: 0, w: img.width / 2, h: img.height })); if (r) add(r.data, r.binaryData); }
   return [...found.values()];
 }
 function compressPhoto(img) {
@@ -1805,16 +1806,17 @@ function invoiceSummary(p, opts = {}) {
 function renderPhotoBox() {
   const box = $('#q-photo-box'); if (!box) return;
   if (!Q.photo) { box.innerHTML = ''; return; }
-  const p = Q.invoice;
+  const p = Q.invoice, hosts = photoHosts();
   box.innerHTML = `<div class="qphoto-card"><img src="data:image/jpeg;base64,${Q.photo.b64}" alt="收據照片" data-act="viewphoto" data-local="1"><div class="qphoto-info">
     ${p ? invoiceSummary(p) + (Q.sellerHit ? `<span class="sub">分類和帳戶照上次在這家（${esc(Q.sellerHit)}）</span>` : '') : `<b>沒讀到發票 QR Code</b><span class="sub">${Q.qrCount ? '有讀到 QR，但不是電子發票格式。' : ''}照片會跟這筆一起存。想自動帶入金額，可以重拍一次，讓左右兩個 QR Code 都清楚入鏡。</span>`}
+    ${hosts.length ? `<span class="sub">已經記過的話，把照片加到那一筆：</span><span class="chips">${hosts.map(m => `<button type="button" class="chip" data-act="phototo" data-id="${esc(m._id)}">${esc(m.desc || m.main)} ${fmt(m.amount)}</button>`).join('')}</span>` : ''}
     <button type="button" class="linkbtn" data-act="qphotodel">移除照片</button></div></div>`;
 }
 async function handleQuickPhoto(file) {
   const box = $('#q-photo-box'); if (!file || !box) return;
-  box.innerHTML = '<div class="sub">辨識中…</div>';
+  const turn = Q.reading = {}; box.innerHTML = '<div class="sub">辨識中…</div>';
   try {
-    const r = await readReceipt(file);
+    const r = await readReceipt(file); if (Q.reading !== turn) return; // 等的時候視窗關掉了，或已經換成下一筆
     Object.assign(Q, { photo: r.photo, invoice: r.invoice, qrCount: r.qrCount, sellerHit: null, dupOk: false });
     const p = r.invoice;
     if (p) {
@@ -1827,8 +1829,31 @@ async function handleQuickPhoto(file) {
       guessFromDesc(); renderQuickCats();
     }
     renderPhotoBox();
-  } catch (e) { box.innerHTML = `<div class="sub">${esc(e.message || '照片處理失敗')}</div>`; }
+  } catch (e) { if (Q.reading === turn) box.innerHTML = `<div class="sub">${esc(e.message || '照片處理失敗')}</div>`; }
+  finally { if (Q.reading === turn) Q.reading = null; }
 }
+// 拍的可能是已經記過的帳：有讀到發票就找金額一樣、日期差三天內的；分享進來的照片列昨天到今天還沒有照片的
+function photoHosts() {
+  const p = Q.invoice, from = dayBefore(1);
+  return S.manual.filter(m => (m.txType || 'Expense') === 'Expense' && !m.inv && (p ? +m.amount === +p.amount && Math.abs(E.util.dayDiff(m.date, p.date)) <= 3 : Q.fromShare && !photosOf(m).length && m.date >= from))
+    .sort((a, b) => String(b.createdAt || b.date).localeCompare(String(a.createdAt || a.date))).slice(0, 3);
+}
+// 照片（和發票內容）加到已經記過的那筆，不另外記一筆
+function photoTo(id) {
+  const m = manualById(id), p = Q.invoice; if (!m || !Q.photo) return;
+  const body = { ...m }, path = `photos/${String(m.date).slice(0, 7)}/${m.id || id}-${Date.now().toString(36)}.jpg`; delete body._id; delete body.photo;
+  body.photos = [...photosOf(m), path]; if (p) addInvoice(body, p);
+  if (!write('manual/' + id, body)) return;
+  keepPhoto(path, Q.photo.b64); clearDraft();
+  const more = shared.list.length > 0; if (more) nextShared(); else closeSheet();
+  toast(`照片加到「${body.desc || body.main}」了`, more ? null : { label: '看那筆', act: 'editrow', key: 'M|' + id });
+}
+function addInvoice(body, p) {
+  Object.assign(body, { inv: p.inv, seller: p.seller });
+  if (!(body.items || []).length) body.items = p.items.slice(0, 40).map(i => [i.name, i.qty, i.price]);
+  if ((!body.receipt || body.receipt === 'none') && (body.txType || 'Expense') === 'Expense') body.receipt = 'paper'; // 原本選「沒有發票」，但現在有了
+}
+async function keepPhoto(path, b64) { if (!(await S.db.queuePhoto(path, b64))) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); }
 async function sheetPhoto(path, local, list) {
   const src = local && Q.photo ? 'data:image/jpeg;base64,' + Q.photo.b64 : null;
   const all = list && list.length ? list : [path]; let i = Math.max(0, all.indexOf(path));
@@ -2118,11 +2143,42 @@ function saveDraft() {
   }, 200);
 }
 function clearDraft() { clearTimeout(draftT); try { localStorage.removeItem(DRAFT); } catch (e) { /* 同上 */ } }
+// 從別的 App 分享過來（?go=share，內容由 sw.js 先收著），或用連結打開（?go=quick&amt=120&desc=店名&acct=帳戶&date=2030-05-01，或 &text=整段通知）。
+// 只是先幫忙填好，一定要自己按「記下來」才會存
+const SHARE_BOX = 'fl-share';
+let shared = { list: [], n: 0 }; // 一次分享好幾張照片：一張記一筆，存好就接著下一張
+function incoming() {
+  if (GO === 'share') { openShared(); return true; }
+  const p = k => (GOQ.get(k) || '').trim().slice(0, 500); if (GO !== 'quick' || !(p('amt') || p('desc') || p('text'))) return false;
+  quickFrom({ amt: p('amt'), desc: p('desc').slice(0, 60), acct: p('acct'), date: p('date'), text: p('text') }); return true;
+}
+async function openShared() {
+  let meta = null; const list = [];
+  try {
+    const c = await caches.open(SHARE_BOX), r = await c.match('./shared/meta'); meta = r && await r.json();
+    for (let i = 0; meta && i < meta.n; i++) { const f = await c.match('./shared/' + i); if (f) list.push(await f.blob()); }
+    await caches.delete(SHARE_BOX);
+  } catch (e) { /* 讀不到就當作沒收到 */ }
+  if (!meta || Date.now() - meta.at > 10 * 60e3) { sheetQuick(); toast('沒有收到分享的內容，再分享一次看看'); return; }
+  shared = { list, n: list.length }; nextShared([meta.title, meta.text].filter(Boolean).join(' ').slice(0, 500));
+}
+function nextShared(text) {
+  const first = shared.list.length === shared.n, file = shared.list.shift(), left = shared.list.length;
+  if (!(first && !text && file && resumeDraft(file))) quickFrom({ text, file }); // 記到一半才去分享照片：接著原本那筆記
+  if (shared.n > 1) $('#q-photo-box').insertAdjacentHTML('beforebegin', `<div class="facts"><span>分享了 ${shared.n} 張，這是第 ${shared.n - left} 張${left ? '。存好會接著下一張 <button type="button" class="linkbtn" data-act="shareskip">略過這張</button>' : ''}</span></div>`);
+}
+function quickFrom({ amt, desc, acct, date, text, file }) {
+  const p = text ? E.parsePay(text, todayISO()) : {}, n = amt ? E.calcAmount(amt) : null, day = date && /^\d{4}-\d{2}-\d{2}$/.test(date) && E.util.addDays(date, 0) === date ? date : p.date;
+  const account = acct && accountOptions().find(a => a === acct || a.includes(acct)) || (p.card ? S.config.cardAccount || '玉山 unicard' : null); // 對不上的帳戶名稱就用平常的
+  sheetQuick({ amount: n > 0 ? n : p.amount, desc: desc || p.shop || '', ...(account ? { account } : {}), ...(day ? { date: day } : {}) });
+  if (text) $('#q-photo-box').insertAdjacentHTML('beforebegin', `<div class="facts"><span class="sub">分享進來的內容</span><span>${esc(text.length > 120 ? text.slice(0, 119) + '…' : text)}</span></div>`);
+  if (file) { Q.fromShare = true; handleQuickPhoto(file); }
+}
 // 半小時內的才接著記；更早的多半已經用別的方式記了
-function resumeDraft() {
+function resumeDraft(file) {
   let d = null; try { d = JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch (e) { /* 壞掉就丟掉 */ }
   if (!d || Date.now() - d.at > 30 * 60e3) { clearDraft(); return false; }
-  sheetQuick(d); toast('剛才記到一半的還在，接著記就好'); return true;
+  sheetQuick(d); toast(file ? '剛才記到一半的還在，照片幫你附上了' : '剛才記到一半的還在，接著記就好'); if (file) handleQuickPhoto(file); return true;
 }
 // ---------------------------------------------------------------- 旅行模式（記帳時用外幣、算進旅遊）
 function setQuickTrip(date, isCard) {
@@ -2198,6 +2254,7 @@ function applyTemplate(i) {
   renderFx(); renderQuickCats(); saveDraft();
 }
 function saveQuick(again) {
+  if (Q.reading) { toast('照片還在辨識，好了再按一次'); return; }
   const f = Object.fromEntries(new FormData($('#qform')));
   const amount = qCalc(f.amount);
   if (amount == null || isNaN(amount) || !amount) { toast(isNaN(amount) ? '金額的算式看不懂，再檢查一下' : '先輸入金額'); $('#q-amt').focus(); return; }
@@ -2236,10 +2293,11 @@ function saveQuick(again) {
   if (Q.type === 'Expense') body.receipt = foreign || paidBy ? 'none' : (Q.receipt || 'carrier');
   if (Q.photo && S.db.queuePhoto) body.photos = [`photos/${body.date.slice(0, 7)}/${id}.jpg`];
   if (!write('manual/' + id, body)) return;
-  if (body.photos) S.db.queuePhoto(body.photos[0], Q.photo.b64).then(kept => { if (!kept) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); });
-  clearDraft();
-  toast(paidBy ? `已記下 ${body.desc || body.tripCat}：${paidBy} 先付，你那份 NT$ ${fmt(body.amount)}` : `已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`, again ? null : { label: '修改', act: 'editrow', key: 'M|' + id });
-  if (again) { $('#q-amt').value = ''; $('#q-desc').value = ''; $('#m-share').value = ''; $('#q-who').innerHTML = whoRow(); $('#q-more').open = false; // 分攤也要清掉，不然會帶到下一筆
+  if (body.photos) keepPhoto(body.photos[0], Q.photo.b64);
+  clearDraft(); const more = shared.list.length > 0;
+  toast(paidBy ? `已記下 ${body.desc || body.tripCat}：${paidBy} 先付，你那份 NT$ ${fmt(body.amount)}` : `已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`, again || more ? null : { label: '修改', act: 'editrow', key: 'M|' + id });
+  if (more) nextShared();
+  else if (again) { $('#q-amt').value = ''; $('#q-desc').value = ''; $('#m-share').value = ''; $('#q-who').innerHTML = whoRow(); $('#q-more').open = false; // 分攤也要清掉，不然會帶到下一筆
     Q.main = Q.type === 'Income' ? '收入' : null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null, paidBy: null, picked: false, guessed: false, catOpen: false }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
   else closeSheet();
 }
@@ -2301,6 +2359,8 @@ document.addEventListener('click', async e => {
   else if (a === 'qtype') { Q.type = d.v; Q.sub = d.v === 'Income' && tripOn() ? '退稅退款' : null; if (d.v === 'Income') Q.main = '收入'; else { Q.main = null; Q.picked = false; guessFromDesc(); } renderQuickCats(); renderReceiptBtn(); saveDraft(); }
   else if (a === 'qrcpt') { const R = E.RECEIPTS; Q.receipt = R[(R.indexOf(Q.receipt) + 1) % R.length]; Q.rcptTouched = true; renderReceiptBtn(); toast(RECEIPT_TIP[Q.receipt]); }
   else if (a === 'qsave') saveQuick(d.again === '1');
+  else if (a === 'phototo') photoTo(d.id);
+  else if (a === 'shareskip') { clearDraft(); nextShared(); }
   else if (a === 'qop') {
     const inp = $('#q-amt'); if (!inp) return;
     if (d.v === 'del') inp.value = inp.value.slice(0, -1);

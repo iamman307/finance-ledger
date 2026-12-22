@@ -46,6 +46,8 @@
 - 會改到或刪掉東西的動作用 `change([[路徑, 內容或 null], …])` 寫，再用 `doneUndo(訊息, r.was)` 提示，使用者可以馬上復原；不能復原的事（刪照片）放 `later` 參數。收款、還款的紀錄一律用 `settleOp()` 產生。
 - 代墊收款／還款（ovr `settle`、`paysettle`）的 `txKey`：對到的那筆入帳或轉出的 key；`bank:<戳記>`＝轉帳了但明細還沒匯入，**同一次轉帳的幾筆要用同一個**，匯入後 `E.compute` 才對得上總額；`cash:`＝現金（會算進錢包盤點）；`offset:`＝互抵。
 - `GitStore.write()` 當下就通知畫面，上傳順利不會再通知一次；上傳狀態看 `onStatus`。
+- 從外面帶進來的內容（分享、連結）一律走 `quickFrom()`：只先填表單，**絕對不能自動存**。Android 分享由 `sw.js` 的 `takeShare()` 收進 Cache `fl-share`（名字不能用 `finance-ledger-` 開頭，會被當舊版清掉），`openShared()` 拿完就刪。
+- 表單裡等照片辨識之類的非同步工作，回來時要先確認還是同一筆（看 `Q.reading`），不然會套到下一筆。
 - 記一筆的分類：`Q.picked`＝使用者自己選過，選過就不能再用 `guessFromDesc()` 蓋掉。
 - `app.js` 包在 IIFE 裡，瀏覽器測試時 `page.evaluate` 拿不到內部函式；請用畫面操作（點 `data-act` 按鈕）測。
 
