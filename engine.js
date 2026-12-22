@@ -1114,7 +1114,7 @@
     return out;
   };
   // wallet check: opening cash + ATM withdrawals + cash repayments − recorded cash spending − closing cash
-  E.cashCheck = function (res, nw, m, cashAccount) {
+  E.cashCheck = function (res, nw, m, cashAccount, trips) {
     const acct = normApp(cashAccount || '現金');
     const prev = addMonths(m, -1);
     const num = v => (v == null || v === '' ? null : +v);
@@ -1125,8 +1125,12 @@
     const cashOf = list => list.filter(st => String(st.txKey).startsWith('cash:') && localDate(st.createdAt).slice(0, 7) === m).reduce((a, st) => a + (+st.amount || 0), 0);
     const cashIn = cashOf(res.receivables.flatMap(x => x.settlements));
     const cashOut = cashOf((res.payables || []).flatMap(x => x.settlements)); // 用現金還旅伴
-    const ready = opening != null && closing != null;
-    return { month: m, opening, closing, withdrawn, spent, cashIn, cashOut, rows: spentRows.length, gap: ready ? Math.round(opening + withdrawn + cashIn - cashOut - spent - closing) : null, ready };
+    // 換成外幣帶出國的（trip.cashPaid）：不是花掉，旅行中花的外幣會另外算
+    const swaps = (trips || []).filter(t => t.cashPaid && t.cashPaid.month === m && +t.cashPaid.twd > 0).map(t => ({ id: t.id, name: t.name || '旅行', twd: +t.cashPaid.twd })), swapped = swaps.reduce((a, x) => a + x.twd, 0);
+    const ready = opening != null && closing != null, gap = ready ? Math.round(opening + withdrawn + cashIn - cashOut - spent - swapped - closing) : null;
+    // 差很多，而且剛好這陣子有帶外幣現金出國：很可能是拿現金去換的，不要當成忘了記的花費
+    const swapHint = gap > 300 ? (trips || []).map(t => ({ id: t.id, name: t.name || '旅行', twd: Math.round((+t.cashStart || 0) * (+t.rate || 0)), t })).find(x => x.twd > 300 && !x.t.cashPaid && x.t.cur !== 'TWD' && m <= ym(x.t.end) && m >= addMonths(ym(x.t.start), -2) && gap >= x.twd * 0.7) : null;
+    return { month: m, opening, closing, withdrawn, spent, cashIn, cashOut, swaps, swapHint: swapHint ? { id: swapHint.id, name: swapHint.name, twd: swapHint.twd } : null, rows: spentRows.length, gap, ready };
   };
   E.emergencyMonths = function (ledger, nw, m, debts, today) {
     // 還沒過完的這個月不拿來平均（才過幾天，花費會低估）
@@ -1412,6 +1416,18 @@
   // 拿以前記過的帳比字：完整的詞、兩個字一組、最後一個字（飯、麵、茶…）。越少見的字越有參考價值，越近期的帳分量越重。
   // 只是先幫忙選好，畫面會標「猜的」；把握不夠就不猜。
   const halfWidth = s => txt(s).toLowerCase().replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  // 旅行類別：機票、河粉這種一看就知道的先用這張表（越上面越優先）；看不出來才去比以前記過的
+  const TRIP_WORDS = [
+    ['其他', /小費|換匯|換錢|手續費|網卡|e?sim卡?$|esim|wifi|漫遊|保險|旅平險|不便險|簽證|visa|洗衣|寄物|置物|寄放|郵資|郵票/],
+    ['藥妝', /藥|防曬|面膜|保養品|化妝|護手霜|香水|牙膏/],
+    ['購物', /伴手禮|紀念品|名產|土產|禮物|咖啡豆|咖啡粉|茶葉|果乾|衣服|褲|裙|鞋|包包|帽|奧黛|燈籠|免稅|百貨|商場|市集|市場|超市|玩具|扭蛋|公仔|磁鐵|明信片/],
+    ['餐飲', /早餐|早午餐|午餐|晚餐|宵夜|下午茶/],
+    ['門票娛樂', /門票|票券|套票|樂園|入場|體驗|按摩|spa|足浴|腳底|泡湯|溫泉|遊船|竹籃船|籃子船|表演|導覽|一日遊|半日遊|博物館|展覽|纜車|酒吧|夜店|ktv|浮潛|潛水|衝浪|課程/],
+    ['住宿', /飯店|酒店|旅館|旅店|民宿|住宿|hotel|hostel|airbnb|villa|resort|度假村|agoda|booking|房費|城市稅/],
+    ['交通', /機票|航空|高鐵|火車|新幹線|地鐵|捷運|電車|公車|巴士|客運|計程車|taxi|grab|uber|包車|叫車|接送|租車|租機車|摩托車|加油|停車|過路費|渡輪|行李|托運|車票|車資/],
+    ['餐飲', /餐|飯|麵|粥|湯|鍋|河粉|米線|pho|banh|三明治|漢堡|披薩|壽司|燒烤|烤肉|海鮮|蝦|蟹|魚|牛排|雞|鴨|咖啡|coffee|cafe|茶|飲料|啤酒|酒|果汁|椰子|水果|冰|甜點|蛋糕|點心|零食|小吃|超商|便利商店|全家|7-?11|circle ?k|^水$|礦泉水/],
+  ];
+  E.tripCatHint = d => { const s = halfWidth(d).trim(), f = TRIP_WORDS.find(([, re]) => re.test(s)); return f ? f[0] : null; };
   // 從刷卡通知、訂單訊息這類文字抓出金額、店名、日期。只拿來先幫忙填表單，抓不準就留空，不要亂猜
   const PAY_AMT = /(?:NT\$|NTD|TWD|\$|新?[台臺]幣)\s*:?\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*元|(?:金額|消費|總計|合計|實付)\s*:?\s*([\d,]+(?:\.\d{1,2})?)(?![\d\/.:月年日-])/gi;
   E.parsePay = function (text, today) {
@@ -1535,7 +1551,38 @@
   E.tripById = (cfg, id) => E.tripList(cfg).find(t => t.id === id) || null;
   E.tripForDate = (cfg, date) => E.tripList(cfg).filter(t => E.tripActive(t, date)).pop() || null;
   // 出發前 120 天內買的可以算進這趟（例如機票、住宿）：取最近一趟還沒出發的
-  E.tripSoonFor = (cfg, date) => E.tripList(cfg).find(t => t.on && date < t.start && date >= addDays(t.start, -120)) || null;
+  // 更早買的（一年內）：描述看得出是機票、訂房這類，或寫了地名才問
+  const TRIP_PRE = /機票|航空|訂房|住宿|飯店|酒店|民宿|旅館|hotel|airbnb|agoda|booking|trip\.com|klook|kkday|簽證|旅平險|旅遊險|不便險|自由行|行程/i;
+  E.tripSoonFor = (cfg, date, desc) => E.tripList(cfg).find(t => t.on && date < t.start && (date >= addDays(t.start, -120) || (date >= addDays(t.start, -365) && !!desc && (TRIP_PRE.test(desc) || (!!t.name && txt(desc).includes(t.name)))))) || null;
+  // 旅伴：設定寫「我 2、小美 2、阿哲」，數字是那邊有幾個人一起算（一個人就不用寫）。heads＝我這邊幾個人
+  E.parseMates = function (text) {
+    const out = { heads: 1, mates: [] };
+    for (const p of txt(text).split(/[、,，;；\/\n]+/)) {
+      const m = /^(.*?)(?:\s*[x×*＊]?\s*(\d{1,2})\s*(?:個?人)?)?$/i.exec(p.trim()), who = E.whoName(m[1]), n = Math.max(1, +m[2] || 1); if (!who) continue;
+      if (/^我(們|這邊)?$/.test(who)) { out.heads = n; continue; }
+      const had = out.mates.find(x => x.who === who); if (had) had.n = n; else out.mates.push({ who, n });
+    }
+    return out;
+  };
+  E.tripMates = t => (t && Array.isArray(t.mates) ? t.mates : []).filter(x => x && E.whoName(x.who)).map(x => ({ who: E.whoName(x.who), n: Math.max(1, +x.n || 1) }));
+  E.matesText = t => { const l = E.tripMates(t), h = +(t && t.heads) || 1, one = (w, n) => w + (n > 1 ? ' ' + n : ''); return l.length ? [one('我', h), ...l.map(x => one(x.who, x.n))].join('、') : ''; };
+  E.tripSize = t => (+(t && t.heads) || 1) + E.tripMates(t).reduce((a, x) => a + x.n, 0);
+  // 照人數分：me＝我這邊幾個人，mates＝[{who, n}]。先都捨去小數，剩下的零頭從差最多的人開始各補 1，加起來一定等於總額
+  E.headSplit = function (total, me, mates) {
+    const list = [...(me > 0 ? [{ n: +me }] : []), ...(mates || []).filter(x => x.n > 0)], heads = list.reduce((a, x) => a + x.n, 0); if (!(heads > 0)) return null;
+    const raw = list.map(x => total * x.n / heads), amt = raw.map(Math.floor); let left = Math.round((total - amt.reduce((a, v) => a + v, 0)) * 100) / 100;
+    for (const i of raw.map((v, i) => i).sort((a, b) => (raw[b] - amt[b]) - (raw[a] - amt[a]) || a - b)) { if (left < 1) break; amt[i]++; left--; }
+    amt[0] = Math.round((amt[0] + left) * 100) / 100; const mine = me > 0 ? amt.shift() : 0; if (me > 0) list.shift();
+    return { heads, mine, people: list.map((x, i) => ({ who: x.who, amt: amt[i] })), each: total / heads };
+  };
+  // 匯率：可以打「1 外幣＝幾台幣」，也可以反過來打「1 台幣＝幾外幣」（越南盾 815、日幣 4.9 比較好記），或換錢的「台幣÷外幣」。ok＝在合理範圍
+  const RATE_OK = { VND: [0.0005, 0.005], KRW: [0.01, 0.05], JPY: [0.1, 0.5], USD: [20, 50], EUR: [20, 60] };
+  E.tripRate = function (text, cur) {
+    if (cur === 'TWD') return { rate: 1, ok: true };
+    const m = /^(\d*\.?\d+)(?:[\/÷](\d*\.?\d+))?$/.exec(txt(text).normalize('NFKC').replace(/[,\s]/g, '')), v = m ? (m[2] ? m[1] / m[2] : +m[1]) : 0; if (!(v > 0) || !isFinite(v)) return null;
+    const [lo, hi] = RATE_OK[cur] || [0, Infinity], fits = x => x >= lo && x <= hi, flip = !fits(v) && fits(1 / v), r = flip ? 1 / v : v;
+    return { rate: +r.toPrecision(6), ok: fits(r), flip };
+  };
   E.tripDays = t => t && t.start && t.end ? Math.round((Date.parse(t.end) - Date.parse(t.start)) / 864e5) + 1 : null;
   // 首頁要不要顯示：還沒出發、旅行中、或回國後還有錢沒收齊
   E.tripOnHome = (t, today, openOwed) => !!t && ((t.on && today <= t.end) || openOwed > 0.5);

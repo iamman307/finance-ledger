@@ -33,6 +33,8 @@
 - 讀 Excel 用 `E.readXlsx(buffer)`（只支援 .xlsx、只拿原始值，日期是序號）。不要再加外部的 Excel 套件；要支援新格式就改這裡並在 `tests/xlsx.test.cjs` 補例子。
 - 外幣金額字串一律用 `E.fxAmount(字串, 幣別)` 讀（越南盾／日幣／韓元的 `450.000` 是 450,000）；幣別符號用 `E.curSym`、名稱用 `E.CUR_NAME`。
 - 旅行設定一律用 `E.tripList(config)`／`E.tripById`，不要直接讀 `config.main.trip`（舊欄位）。
+- 匯率一律用 `E.tripRate(字串, 幣別)` 讀（可以反過來打），畫面用 `rateText(t)` 顯示。分帳有兩種，只能擇一：`Q.split`（點人頭平分）和下面「代墊／分攤」自己填；存進帳的欄位一樣是 `myShare`／`splits`／`paidBy`。
+- 旅行類別的常見字放 `engine.js` 的 `TRIP_WORDS`，越上面越優先；使用者以前記過一模一樣的描述永遠優先。
 - 照片佇列走 `store.js` 的 photoq（IndexedDB）；`queuePhoto` 是 async，回傳有沒有存進裝置。
 - 存資料走 `write(path, data)`／`remove(path)`／`saveConfig(patch)`：按下去就套用並存進裝置、背景上傳，斷線也算存好；回傳 false＝內容不對沒有存。只有匯入、還原這種要等真的傳上去的才直接 `await S.db.doc(...).set(...)`。要把整個檔原樣存進資料 repo 時用 `S.db.putText(...)`。不要直接呼叫 GitHub API。
 - 改一筆現有的帳，一定要先確認拿得到原本那筆（`manualById(id) || 打開視窗時記住的那筆`）再展開複製，拿不到就停下來。`{ ...undefined }` 存回去會把整筆蓋成空殼（2026-12 真的發生過）；`GitStore.validManual` 會擋沒有日期或金額的帳。
