@@ -2533,11 +2533,17 @@ document.addEventListener('dragleave', e => { const d = e.target.closest && e.ta
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); } });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  const sw = navigator.serviceWorker, hadController = !!sw.controller;
+  const sw = navigator.serviceWorker; let had = !!sw.controller; // 還沒有＝第一次安裝，那一次 controllerchange 不是換新版
   // 問背景程式是哪一版：畫面已經是新版的話就不用再重新載入
   const swVersion = () => new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = e => ok(e.data); setTimeout(() => ok(null), 800); if (sw.controller) sw.controller.postMessage('version', [c.port2]); else ok(null); });
-  sw.addEventListener('controllerchange', async () => { if (hadController && await swVersion() !== APP_VERSION) reloadSoon(); });
-  sw.register('./sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+  sw.addEventListener('controllerchange', async () => { const first = !had; had = true; const v = await swVersion(); if (v ? v !== APP_VERSION : !first) reloadSoon(); });
+  let checked = Date.now();
+  const check = () => sw.register('./sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+  check();
+  // App 常常好幾天沒真的關掉：切回來時超過一小時沒檢查，就看一下有沒有新版
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - checked > 3600e3) { checked = Date.now(); check(); } });
 }
 boot();
+// 網頁字型等畫面出來再載。放在 index.html 的 <head> 會擋住整頁：Google 那邊慢幾秒，App 就空白幾秒
+requestAnimationFrame(() => setTimeout(() => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap'; document.head.appendChild(l); }, 0));
 })();

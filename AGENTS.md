@@ -35,6 +35,7 @@
 - 存資料走 `write(path, data)`／`remove(path)`／`saveConfig(patch)`：按下去就套用並存進裝置、背景上傳，斷線也算存好；回傳 false＝內容不對沒有存。只有匯入、還原這種要等真的傳上去的才直接 `await S.db.doc(...).set(...)`。要把整個檔原樣存進資料 repo 時用 `S.db.putText(...)`。不要直接呼叫 GitHub API。
 - 改一筆現有的帳，一定要先確認拿得到原本那筆（`manualById(id) || 打開視窗時記住的那筆`）再展開複製，拿不到就停下來。`{ ...undefined }` 存回去會把整筆蓋成空殼（2026-12 真的發生過）；`GitStore.validManual` 會擋沒有日期或金額的帳。
 - 打開 App 先用這台裝置的快取（IndexedDB `finance-ledger-cache`，key＝`帳號/repo|路徑`）畫出來，`connect()` 再到背景確認權限、拿最新的。`mustVerify` 還沒過之前不准上傳（repo 可能被改成公開）。不要再把大東西放 localStorage：只有約 5 MB，而且跟同網域的 Stock Claude 共用。
+- `index.html` 的 `<head>` 不要放任何外部網站的樣式或字型：對方慢幾秒，整頁就空白幾秒（1.29.1 修過）。`sw.js` 開頁一律先給存好的 `index.html`，新版靠背景更新後自動重新載入。
 - 背景觸發的重畫（同步完成、計時器、離開輸入框）要包 `calm(名稱, 函式)`：手指按著時把按鈕換掉，那一下會沒反應。
 - 連點兩下由 `doubleTap()` 擋：視窗開關（`sheetState()`）或換分頁後 0.4 秒內、同一個位置的第二下不算。瀏覽器測試要連按「再按一次確認」時，中間隔 0.4 秒以上。
 - 頁面會因為同步整頁重畫：頁面裡的輸入欄一定要有 `id`，`keepView`／`restoreView` 才能保留打到一半的內容。

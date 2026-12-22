@@ -1,6 +1,6 @@
-/* 家計帳簿 1.29.0 — app shell cache only; ledger data is never cached by the service worker. */
-const CACHE = 'finance-ledger-1.29.0';
-const ASSETS = ['./', './index.html', './engine.js?v=1.29.0', './store.js?v=1.29.0', './app.js?v=1.29.0', './manifest.webmanifest', './icon.svg', './icon-192.png', './jsQR.js?v=1.29.0'];
+/* 家計帳簿 1.29.1 — app shell cache only; ledger data is never cached by the service worker. */
+const CACHE = 'finance-ledger-1.29.1';
+const ASSETS = ['./', './index.html', './engine.js?v=1.29.1', './store.js?v=1.29.1', './app.js?v=1.29.1', './manifest.webmanifest', './icon.svg', './icon-192.png', './jsQR.js?v=1.29.1'];
 // 畫面用來確認自己是不是最新版（是的話就不用重新載入）
 self.addEventListener('message', e => { if (e.data === 'version' && e.ports[0]) e.ports[0].postMessage(CACHE.replace('finance-ledger-', '')); });
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(checkShell).then(() => self.skipWaiting())));
@@ -16,10 +16,5 @@ async function checkShell() {
   const v = CACHE.replace('finance-ledger-', ''), r = await (await caches.open(CACHE)).match('./index.html');
   if (!r || !(await r.text()).includes('app.js?v=' + v)) { await caches.delete(CACHE); throw new Error('index.html 不是 ' + v); }
 }
-// 開啟頁面：先用網路上最新的；訊號差（超過 1.2 秒）或沒網路就先用存好的，不要讓人乾等
-function openPage(req) {
-  return new Promise(ok => {
-    const shell = () => caches.match('./index.html'), t = setTimeout(() => shell().then(r => r && ok(r)), 1200);
-    fetch(req).then(r => { clearTimeout(t); if (r.ok) ok(r); else shell().then(c => ok(c || r)); }, () => { clearTimeout(t); shell().then(c => ok(c || Response.error())); });
-  });
-}
+// 開啟頁面：這台裝置上存好的先開，不等網路。新版由瀏覽器在背景檢查，裝好後畫面會自己換（app.js 的 controllerchange）
+async function openPage(req) { return (await caches.match('./index.html')) || fetch(req); }
