@@ -82,19 +82,32 @@
       this.status = 'idle'; this.onStatus = null;
     }
     setStatus(s, detail) { this.status = s; if (this.onStatus) this.onStatus(s, detail); }
+    // opts.etag：快取鍵。有上次的 ETag 就帶 If-None-Match，304 時回 { notModified: true }；
+    // 成功時回傳的物件帶 .etag，呼叫端處理完才用 commitEtag 記下來（沒套用成功就不記，下次會重新下載）
     async api(path, opts = {}) {
-      const res = await fetch(API + `/repos/${this.owner}/${this.repo}` + path, {
-        ...opts, cache: 'no-store',
-        headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + this.token, 'X-GitHub-Api-Version': '2022-11-28', ...(opts.headers || {}) },
+      const { etag: etagKey, ...fetchOpts } = opts;
+      const prev = etagKey && !this.noEtag && (this.etags ||= new Map()).get(etagKey);
+      const send = withTag => fetch(API + `/repos/${this.owner}/${this.repo}` + path, {
+        ...fetchOpts, cache: 'no-store',
+        headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + this.token, 'X-GitHub-Api-Version': '2022-11-28', ...(withTag ? { 'If-None-Match': prev } : {}), ...(opts.headers || {}) },
       });
+      let res;
+      try { res = await send(!!prev); }
+      catch (e) { if (!prev) throw e; this.noEtag = true; res = await send(false); } // 萬一瀏覽器擋這個 header：之後都不帶，照舊整份下載
+      if (res.status === 304 && prev) return { notModified: true };
       if (res.status === 404 && (!opts.method || opts.method === 'GET')) return null;
       if (!res.ok) {
         let msg = res.statusText; try { msg = (await res.json()).message || msg; } catch (e) {}
         const code = res.status === 401 ? 'unauthenticated' : res.status === 403 ? 'forbidden' : res.status === 409 || res.status === 422 ? 'conflict' : 'unavailable';
         throw new StoreError(code, `GitHub ${res.status}：${msg}`);
       }
-      return res.status === 204 ? null : res.json();
+      if (res.status === 204) return null;
+      const out = await res.json();
+      const tag = etagKey && res.headers && typeof res.headers.get === 'function' ? res.headers.get('ETag') : null;
+      if (tag && out && typeof out === 'object') Object.defineProperty(out, 'etag', { value: tag });
+      return out;
     }
+    commitEtag(key, r) { if (r && r.etag) (this.etags ||= new Map()).set(key, r.etag); }
     async checkAccess() {
       const r = await this.api('');
       if (!r) throw new StoreError('not_found', '找不到這個 repo，或 token 沒有它的權限');
@@ -152,13 +165,26 @@
       this.emit(); return n;
     }
     async refresh() { // pick up edits made on another device
-      if (this.dirty.size || this.flushing) return;
+      const busy = () => this.dirty.size > 0 || !!this.flushing;
+      if (busy()) return;
       try {
-        const meta = await this.api(`/contents/state.json?ref=${encodeURIComponent(this.branch)}`);
+        // 帶 If-None-Match：沒變的話 GitHub 回 304，不用重新下載整份（也不算 rate limit）
+        const meta = await this.api(`/contents/state.json?ref=${encodeURIComponent(this.branch)}`, { etag: 'state.json' });
         let changed = false;
-        if (meta && meta.sha !== this.files.get('state.json')) { const text = await this.textOf(meta); this.files.set('state.json', meta.sha); this.ingest('state.json', text); cachePut('state.json', { sha: meta.sha, text }); changed = true; }
-        const list = (await this.api(`/contents/raw?ref=${encodeURIComponent(this.branch)}`)) || [];
-        for (const f of list) if (f.type === 'file' && f.sha !== this.files.get(f.path)) { const r = await this.readFile(f.path, f.sha); if (r) { this.files.set(f.path, r.sha); this.ingest(f.path, r.text); changed = true; } }
+        if (meta && !meta.notModified && meta.sha !== this.files.get('state.json')) {
+          const text = await this.textOf(meta);
+          // 等網路的這段時間記了新的帳：這次先不套用，存完之後下一次 refresh 再拿（不然會把剛記的蓋掉）
+          if (busy()) return;
+          this.files.set('state.json', meta.sha); this.ingest('state.json', text); cachePut('state.json', { sha: meta.sha, text }); changed = true;
+        }
+        if (meta && !meta.notModified) this.commitEtag('state.json', meta);
+        const list = await this.api(`/contents/raw?ref=${encodeURIComponent(this.branch)}`, { etag: 'raw/' });
+        if (list && !list.notModified) for (const f of list) if (f.type === 'file' && f.sha !== this.files.get(f.path)) {
+          const r = await this.readFile(f.path, f.sha);
+          if (busy()) { if (changed) this.emit(); return; }
+          if (r) { this.files.set(f.path, r.sha); this.ingest(f.path, r.text); changed = true; }
+        }
+        if (list && !list.notModified) this.commitEtag('raw/', list);
         this.setStatus('synced');
         if (changed) this.emit();
       } catch (e) { this.setStatus('offline', e.message); }
@@ -201,6 +227,11 @@
         clearTimeout(this.timer);
         this.timer = setTimeout(() => this.flush(), 700);
       });
+    }
+    // 把還沒存上 GitHub 的編輯（送出中的 inflight＋排隊中的 dirty）重新套到 docs 上，舊的先、新的後
+    replayPending(file) {
+      const ops = [...(this.inflight || []), ...(this.dirty.get(file) || [])].filter(o => this.fileOf(o.path) === file);
+      for (const o of ops) { if (o.op === 'set') this.docs.set(o.path, o.data); else this.docs.delete(o.path); }
     }
     persistPending() {
       try {
@@ -263,7 +294,7 @@
               // someone else (the other device) changed this file: reload it and replay our edits on top
               const r = await this.readFile(file, null);
               if (r) { this.files.set(file, r.sha); this.ingest(file, r.text); } else this.files.delete(file);
-              for (const o of ops) { if (o.op === 'set') this.docs.set(o.path, o.data); else this.docs.delete(o.path); }
+              this.replayPending(file); // 這一批，加上重新讀檔期間又記的（在 this.dirty），都要重新套回去
             }
           }
         }
