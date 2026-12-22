@@ -519,26 +519,6 @@
     return { block: false, confirm: false, reasons: [], n: now.ok, was: before ? before.ok : null };
   };
 
-  // ------------------------------------------------------------ config from V2 tables
-  E.configFromV2 = function (t) {
-    const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== ''));
-    const stripFile = key => { const p = String(key).split('|'); return p[0] === 'BANK' ? p.slice(2).join('|') : key; };
-    return {
-      version: 3, bankStart: '2026-08-01',
-      ownAccounts: t.tbl_MAP_自有帳戶.map(r => ({ cp: r.Counterparty, name: r.Own_Account_Name })),
-      cpRules: t['tbl_MAP_BANK_對手方規則'].map(r => clean({ cp: r.Counterparty_Key, name: r['對手方名稱'], bankType: r.Rule_Bank_Type, txType: r.Rule_Transaction_Type, owner: r.Income_Owner, memo: r['備註'] })),
-      textRules: t['tbl_MAP_BANK_交易規則'].map(r => clean({ desc: r.Bank_Description, note: r['Bank note'], flow: r.Flow_Direction, bankType: r.Rule_Bank_Type, txType: r.Rule_Transaction_Type, memo: r['備註'] })),
-      bankOverrides: t['tbl_MAP_BANK_手動覆寫'].map(r => clean({ key: stripFile(r.Bank_Transaction_Key), bankType: r.Override_Bank_Type, txType: r.Override_Transaction_Type, owner: r.Override_Income_Owner, memo: r['備註'], ledgerInclude: r.Override_Ledger_Include ? 1 : undefined })),
-      appMap: t['tbl_MAP_分類'].map(r => clean({ book: r['來源帳本'], main: r['正式帳本'], position: r['帳本定位'], txType: r.Transaction_Type, life: r['是否算生活支出'] })),
-      detailMap: t['tbl_MAP_明細分類'].map(r => clean({ main: r['主分類'], sub: r['次分類'], essential: r['必要性預設'], fixed: r['固定/變動預設'], old: r['舊APP分類'], memo: r['備註'] })),
-      specialRules: t['tbl_MAP_APP_歷史特殊規則'].map(r => clean({ book: r['來源帳本'], ledger: r['帳本'], bill: r['帳單'], type: r['類型'], keyword: r['備註關鍵字'], main: r['正式帳本'], txType: r['Transaction_Type覆寫'], life: r['是否算生活支出'], memo: r['備註'], sub: r['次分類覆寫'], essential: r['必要性覆寫'], fixed: r['固定/變動覆寫'] })),
-      splits: t['tbl_MAP_APP_歷史拆分'].map(r => clean({ file: r['來源檔案'], date: r['日期'], bill: r['原始帳單'], amount: r['原始金額'], keyword: r['備註關鍵字'], seq: r['拆分序號'], splitAmount: r['拆分金額'], txType: r.Transaction_Type, main: r['正式帳本'], sub: r['次分類'], life: r['是否算生活支出'], essential: r['必要性'], fixed: r['固定/變動'], memo: r['備註'] })),
-      debts: t['tbl_負債分期'].map(r => r['類型'] === '信貸' ? clean({ name: '信貸', type: '信貸', principal: r['原始本金'], rate: r['年利率'], n: r['總期數'], start: '2026-09', payment: 19113 }) : clean({ name: r['項目名稱'], type: r['類型'], principal: r['原始本金'], rate: r['年利率'], n: r['總期數'], start: r['開始月份'] ? String(r['開始月份']).slice(0, 7) : null, payment: r['類型'] === '信貸' ? undefined : r['每月應付'], balanceOverride: r['目前本金覆寫'] })),
-      bankTypes: Object.fromEntries(t.tbl_DICT_Bank_Type.map(r => [r.Bank_Type, { zh: r['中文意義'], txType: r['建議 Transaction_Type'], use: r['用途'] }])),
-      cardAccount: '玉山 unicard',
-    };
-  };
-
   // ------------------------------------------------------------ debts
   E.debtStatus = function (d, reportYM) {
     const r = (+d.rate || 0) / 12, n = +d.n || 0, P = +d.principal || 0;
@@ -1209,7 +1189,7 @@
   // 同一天外食合計在 daily 以內＝日常；超過的部分＝加菜，從 extra 扣。給伴侶的餐費零用金算日常、不算加菜，也不拿來比單日。
   E.MEAL_EXCLUDE_SUBS = ['食材', '代墊款回收'];
   E.isMealRow = r => r.type === 'Expense' && r.life === 1 && r.include === 1 && r.dup !== 1 && r.main === '餐飲' && !E.MEAL_EXCLUDE_SUBS.includes(r.sub);
-  E.isMealAllowance = (r, plan) => !!plan && (r.sub === (plan.allowanceSub || '青穎餐費') || (plan.allowanceKeywords || [plan.allowanceSub || '青穎餐費']).some(k => k && txt(r.desc).includes(k)));
+  E.isMealAllowance = (r, plan) => !!plan && (r.sub === (plan.allowanceSub || '伴侶餐費') || (plan.allowanceKeywords || [plan.allowanceSub || '伴侶餐費']).some(k => k && txt(r.desc).includes(k)));
   E.mealPlanStatus = function (ledger, plan, m, today) {
     if (!plan || !(+plan.daily > 0)) return null;
     const daily = +plan.daily, extraCap = +plan.extra || 0;
@@ -1451,7 +1431,7 @@
     return out;
   };
   // 帳上的描述和發票有沒有同一個店名或品名：連續兩個中文字，或三個以上的英文字母。公司名稱裡的「股份有限公司」不算
-  const SHOP_STOP = /股份|有限|分公司|公司|企業|實業|國際|商行|新加坡商|台灣|臺灣|新竹|竹北|門市|營業處/g;
+  const SHOP_STOP = /[\u4e00-\u9fff]{2}(?:分公司|門市|營業處)|股份|有限|公司|企業|實業|國際|商行|新加坡商|台灣|臺灣/g;
   function shopGrams(s) {
     const out = new Set(); for (const run of halfWidth(s).replace(SHOP_STOP, ' ').match(/[a-z]{3,}|[\u4e00-\u9fff]{2,}/g) || []) { if (/[a-z]/.test(run)) out.add(run); else for (let i = 0; i + 1 < run.length; i++) out.add(run.slice(i, i + 2)); } return out;
   }

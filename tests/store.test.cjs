@@ -331,6 +331,7 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     delete raw['2026-10']; const [b] = await boot(); assert.ok(b.docs.has('raw/app.2026-10.a')); await b.connect(); assert.ok(!b.docs.has('raw/app.2026-10.a') && b.docs.has('raw/app.2026-11.a')); await tick(5);
     await b.cache.put('raw/2026-11.json', { sha: 'bad', text: '{壞掉' }); const [c, ok] = await boot(); assert.ok(ok && c.docs.has('config/main'));
     await c.cache.put('state.json', { sha: 'bad', text: '{壞掉' }); await tick(5); assert.strictEqual((await boot())[1], false, '主檔壞掉就重新下載');
+    { const other = new GitStore({ owner: 'o', repo: '別的', token: 't' }); await other.cache.put('state.json', { sha: 'z', text: STATE }); assert.ok(await other.cache.get('state.json')); await c.cache.clear(); assert.deepStrictEqual([(await c.cache.all()).size, await other.cache.get('state.json') || null], [0, null], '登出要把每個 repo 的暫存都清掉'); }
   }
   { // 被「資料不完整」保險擋下之後，再存一次不能卡死（以前會無窮迴圈）
     mem.clear(); delete globalThis.indexedDB; fakeGitHub({}); const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load(); s.docs.delete('config/main');
