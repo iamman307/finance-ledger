@@ -1,0 +1,28 @@
+# 每個 PR 和合併到 main 之後自動跑全部測試（單元測試＋真的瀏覽器）。只讀程式碼，不碰帳本資料
+name: 測試
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: 版本號、CHANGELOG、單元測試
+        run: node scripts/bump.cjs --check
+      - name: 安裝瀏覽器
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: 瀏覽器測試
+        run: node tests/browser/run.cjs

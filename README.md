@@ -48,5 +48,7 @@ photos/YYYY-MM/*.jpg 收據照片（記一筆拍照時先存在裝置的 Indexed
 發版時用 `node scripts/bump.cjs <版本>` 更新 `index.html` / `sw.js` 的版本字串（會順便跑全部測試）。只想檢查時跑：
 
 ```
-node scripts/bump.cjs --check
+node scripts/bump.cjs --check        # 版本號、CHANGELOG、單元測試
+node tests/browser/run.cjs           # 瀏覽器測試（第一次先 npm install --no-save playwright && npx playwright install chromium）
 ```
+每個 PR 會由 GitHub Actions 自動跑一次（`.github/workflows/test.yml`）。

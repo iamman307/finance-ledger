@@ -27,6 +27,13 @@
    ```
    開 PR 前可以跑 `node scripts/bump.cjs --check`：確認版本號一致、CHANGELOG 最上面是這個版本而且不是空的，再跑一次全部測試。
    新的計算或判斷邏輯盡量放 `engine.js`，並在 `tests/engine.test.cjs` 補測試。
+   改到畫面的話也要跑瀏覽器測試（真的 Chromium＋假的 GitHub，約 1 分鐘），並替新功能或修好的 bug 補一個：
+   ```
+   npm install --no-save playwright && npx playwright install chromium   # 第一次才要
+   node tests/browser/run.cjs          # 全部
+   node tests/browser/run.cjs 旅行     # 只跑名稱或檔名有「旅行」的；SHOTS=資料夾 會存沒過的截圖
+   ```
+   開 PR 之後 GitHub 會自動再跑一次，沒過就不要請人合併。
 4. **PR 描述**：Before／After／How，加上測試結果。資料結構有變（新欄位、新的 ovr kind）要在描述裡寫清楚。
 
 ## 程式慣例
@@ -51,7 +58,7 @@
 - 從外面帶進來的內容（分享、連結）一律走 `quickFrom()`：只先填表單，**絕對不能自動存**。Android 分享由 `sw.js` 的 `takeShare()` 收進 Cache `fl-share`（名字不能用 `finance-ledger-` 開頭，會被當舊版清掉），`openShared()` 拿完就刪。
 - 表單裡等照片辨識之類的非同步工作，回來時要先確認還是同一筆（看 `Q.reading`），不然會套到下一筆。
 - 記一筆的分類：`Q.picked`＝使用者自己選過，選過就不能再用 `guessFromDesc()` 蓋掉。
-- `app.js` 包在 IIFE 裡，瀏覽器測試時 `page.evaluate` 拿不到內部函式；請用畫面操作（點 `data-act` 按鈕）測。
+- `app.js` 包在 IIFE 裡，瀏覽器測試時 `page.evaluate` 拿不到內部函式；請用畫面操作（點 `data-act` 按鈕）測。共用動作（`t.quick`、`t.save`、`t.sure`、`t.undo`…）在 `tests/browser/lib.cjs`，假資料在 `fake.cjs`。
 
 ## 一次開多個 PR（疊著開）
 - 彼此不相關、或只有一個 PR：從 `main` 開。

@@ -1,25 +1,5 @@
 // 讀 Excel：自己組 .xlsx（就是一包壓縮的 XML），不用任何套件。全部假資料。
-const assert = require('assert'), zlib = require('zlib'), E = require('../engine.js');
-// 最小的 zip：entries＝[[路徑, 內容, { store, name }]]
-function zip(entries) {
-  const parts = [], dir = []; let off = 0;
-  for (const [name, text, o = {}] of entries) {
-    const nm = Buffer.from(name), raw = Buffer.isBuffer(text) ? text : Buffer.from(text), data = o.store ? raw : zlib.deflateRawSync(raw), h = Buffer.alloc(30), c = Buffer.alloc(46), m = o.store ? 0 : 8;
-    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(m, 8); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(raw.length, 22); h.writeUInt16LE(nm.length, 26);
-    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(m, 10); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(nm.length, 28); c.writeUInt32LE(off, 42);
-    parts.push(h, nm, data); dir.push(c, nm); off += 30 + nm.length + data.length;
-  }
-  const d = Buffer.concat(dir), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(entries.length, 8); e.writeUInt16LE(entries.length, 10); e.writeUInt32LE(d.length, 12); e.writeUInt32LE(off, 16);
-  const b = Buffer.concat([...parts, d, e]); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
-}
-const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const book = (sheets, { sst, target = i => `worksheets/sheet${i + 1}.xml`, extra = [], opt } = {}) => zip([
-  ['_rels/.rels', `<Relationships><Relationship Id="r1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-  ['xl/workbook.xml', `<workbook xmlns:r="${R}"><sheets>${sheets.map(([n], i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
-  ['xl/_rels/workbook.xml.rels', `<Relationships>${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${R}/${s[2] || 'worksheet'}" Target="${target(i)}"/>`).join('')}<Relationship Id="s" Type="${R}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`],
-  ['xl/sharedStrings.xml', `<sst>${sst || ''}</sst>`],
-  ...sheets.map(([, xml], i) => [`xl/worksheets/sheet${i + 1}.xml`, xml, opt]), ...extra]);
-const sheet = (rows, dim) => `<worksheet>${dim ? `<dimension ref="${dim}"/>` : ''}<sheetData>${rows}</sheetData></worksheet>`;
+const assert = require('assert'), E = require('../engine.js'), { zip, book, sheet, rows } = require('./make-xlsx.cjs');
 const bad = (b, re, m) => assert.rejects(() => E.readXlsx(b), e => re.test(e.message), m);
 
 (async () => {
@@ -50,8 +30,8 @@ const bad = (b, re, m) => assert.rejects(() => E.readXlsx(b), e => re.test(e.mes
     await bad(book([['s', Buffer.alloc(90e6, 32)]]), /太大/, '解壓縮後超過上限要停下來'); await bad(book([['s', sheet('<row r="1"><c r="A1"><v>1</v></c></row><row r="1048576"><c r="XFD1048576"><v>1</v></c></row>')]]), /太大/);
   }
   { // 整條路：日期是序號、金額是數字的記帳檔
-    const H = ['日期', '帳單', '金額', '類型', '成員', '帳戶', '帳本', '備註'], row = (n, cells) => `<row r="${n}">${cells.map((v, i) => `<c r="${'ABCDEFGH'[i]}${n}"${typeof v === 'number' ? `><v>${v}</v>` : ` t="inlineStr"><is><t>${v}</t></is>`}</c>`).join('')}</row>`;
-    const sheets = await E.readXlsx(book([['Sheet1', sheet(row(1, H) + row(2, [47603, '餐飲', 120.5, '支出', '自己', '現金', '日常', '假午餐']))]]));
+    const H = ['日期', '帳單', '金額', '類型', '成員', '帳戶', '帳本', '備註'];
+    const sheets = await E.readXlsx(book([['Sheet1', rows([H, [47603, '餐飲', 120.5, '支出', '自己', '現金', '日常', '假午餐']])]]));
     assert.deepStrictEqual(E.parseApp('2030-05_日常.xlsx', sheets[0][1]).rows, [{ date: '2030-04-30', bill: '餐飲', amount: 120.5, type: '支出', member: '自己', account: '現金', ledger: '日常', note: '假午餐' }]);
   }
   console.log('xlsx ok');
