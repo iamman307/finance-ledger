@@ -372,6 +372,21 @@
         catch (e) { if (e.code !== 'conflict' || attempt >= 3) throw e; await new Promise(k => setTimeout(k, 300 * (attempt + 1))); }
       }
     }
+    // 直接寫一個文字檔（目前是 Stock Claude 備份）：不進 docs、不佔本機快取，啟動時也不會下載。
+    // keep(遠端內容) 回 true 就保留遠端那份。回傳 'saved'｜'same'｜'kept'；連不上就丟出錯誤，由呼叫端下次再試。
+    async putText(path, text, message, keep) {
+      for (let attempt = 0; ; attempt++) {
+        if (this.dirty.size || this.flushing) await this.flush(); // 先讓記帳的存檔走完，避免兩個 commit 撞在一起
+        const meta = await this.api(`/contents/${path}?ref=${encodeURIComponent(this.branch)}`);
+        const old = meta ? await this.textOf(meta) : null;
+        if (old === text) return 'same';
+        if (old != null && keep && keep(old)) return 'kept';
+        try {
+          await this.api(`/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message, content: b64encode(text), branch: this.branch, ...(meta ? { sha: meta.sha } : {}) }) });
+          return 'saved';
+        } catch (e) { if (e.code !== 'conflict' || attempt >= 2) throw e; await new Promise(k => setTimeout(k, 300 * (attempt + 1))); } // 同時有別的存檔：重讀 sha 再試
+      }
+    }
     async pendingPhotos() { let saved = {}; try { saved = await this.photoq.all(); } catch (e) {} return Object.keys({ ...(this.memPhotos || {}), ...saved }).length; }
     async photoUrl(path) {
       try { return await this.readPhoto(path); } catch (e) { throw e.code ? e : new StoreError('offline', '沒有網路，之前上傳的照片暫時看不到'); }

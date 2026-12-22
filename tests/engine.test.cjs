@@ -509,3 +509,20 @@ console.log('einvoice blanks ok');
 // ---- 存檔時間（UTC）換成當地日期
 assert.strictEqual(E.util.localDate(new Date(2030, 4, 1, 0, 30)), '2030-05-01'); assert.strictEqual(E.util.localDate('不是時間'), ''); assert.strictEqual(E.util.localDate(null), '');
 console.log('bugfix round 2026-12 ok');
+
+// ---- Stock Claude 備份：有沒有改看 updatedAt；看不懂或空的不備份；比較新、筆數少很多時保留原本那份
+{
+  const mk = (n, o = {}) => JSON.stringify({ schema: 'stock-claude', version: 1, trades: Array.from({ length: n }, (_, i) => ({ id: 't' + i, ticker: 'AAA', qty: 1 })), cashEvents: [], plans: [{ id: 'p', high: o.high || 100 }], quotes: { AAA: { price: o.price || 1 } }, meta: { updatedAt: o.at === undefined ? '2030-01-10T10:00:00+08:00' : o.at, lastExportAt: o.exp } });
+  const a = E.stockBackup(mk(12));
+  assert.deepStrictEqual([a.trades, a.events, a.count], [12, 0, 12]);
+  assert.strictEqual(E.stockBackup(mk(12, { price: 9, high: 130, exp: 'x' })).rev, a.rev, '報價、近期高點、匯出時間變了不算有改');
+  assert.notStrictEqual(E.stockBackup(mk(12, { at: '2030-01-11T10:00:00+08:00' })).rev, a.rev);
+  assert.notStrictEqual(E.stockBackup(mk(12, { at: null })).rev, E.stockBackup(mk(13, { at: null })).rev, '沒有 updatedAt 就比整份內容');
+  for (const bad of ['', '{', 'null', '[]', mk(0), JSON.stringify({ schema: 'other', trades: [1], cashEvents: [] }), JSON.stringify({ schema: 'stock-claude', trades: [1] })]) assert.strictEqual(E.stockBackup(bad), null);
+  const why = (remote, mine) => (E.stockBackupKeep(remote, E.stockBackup(mine)) || {}).why || null;
+  assert.strictEqual(why(mk(12, { at: '2030-02-01T00:00:00+08:00' }), mk(12)), 'newer');
+  assert.strictEqual(why(mk(12), mk(12)), null); assert.strictEqual(why('壞掉', mk(12)), null);
+  assert.strictEqual(why(mk(12), mk(2, { at: '2030-02-01T00:00:00+08:00' })), 'fewer', '手機資料被清掉後重新記的，不能蓋掉完整備份');
+  assert.strictEqual(why(mk(12), mk(7, { at: '2030-02-01T00:00:00+08:00' })), null); assert.strictEqual(why(mk(4), mk(1, { at: '2030-02-01T00:00:00+08:00' })), null, '本來就沒幾筆的不擋');
+}
+console.log('stock backup ok');

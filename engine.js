@@ -338,6 +338,23 @@
   };
   E.parseInvestAny = (fileName, json) => (json && (json.schema === 'stock-claude' || Array.isArray(json.trades)) ? E.parseStockClaude(fileName, json) : E.parseInvest(fileName, json));
 
+  // Stock Claude 整份紀錄的備份：有改才存到資料 repo 的 backup/stock-claude.json（見 app.js backupStockClaude）。
+  // 有沒有改看 meta.updatedAt：Stock Claude 只在編輯、匯入、還原時更新它；報價、匯率、資產走勢、加碼計畫的近期高點自己變動時不會動。
+  // 空的或看不懂的回 null，不備份。
+  E.stockBackup = text => {
+    let j; try { j = JSON.parse(text); } catch (e) { return null; }
+    if (!j || j.schema !== 'stock-claude' || !Array.isArray(j.trades) || !Array.isArray(j.cashEvents) || !(j.trades.length + j.cashEvents.length)) return null;
+    const updatedAt = txt((j.meta || {}).updatedAt);
+    return { rev: updatedAt || hash(text), updatedAt, trades: j.trades.length, events: j.cashEvents.length, count: j.trades.length + j.cashEvents.length };
+  };
+  // 要不要保留 repo 上原本那份：'newer'＝那份比較新（這台留著舊資料）；'fewer'＝這台的筆數少一半以上（多半是手機資料被清掉後重新開始記）
+  E.stockBackupKeep = (remoteText, mine) => {
+    const r = E.stockBackup(remoteText); if (!r || !mine) return null;
+    if (Date.parse(r.updatedAt) > Date.parse(mine.updatedAt)) return { why: 'newer', count: r.count };
+    if (r.count >= 10 && mine.count < r.count / 2) return { why: 'fewer', count: r.count };
+    return null;
+  };
+
   // ------------------------------------------------------------ 財政部載具發票明細 CSV（電子發票整合服務平台「下載 CSV 檔」）
   function parseCSV(text) {
     const rows = []; let row = [], cur = '', q = false;
