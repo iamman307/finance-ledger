@@ -20,7 +20,10 @@ const wan = n => Math.abs(n) >= 10000 ? (n / 10000).toFixed(Math.abs(n) >= 10000
 const mLabel = m => m ? `${m.slice(0, 4)}年${+m.slice(5)}月` : '';
 const TYPE_ZH = { Expense: '支出', Income: '收入', Transfer: '轉帳', Investment: '投資', Debt: '負債', Adjustment: '調整', Pending: '待分類', Unknown: '未知' };
 const hashId = (p, s) => p + '-' + E.util.hash(s) + E.util.hash(s.split('').reverse().join(''));
-function toast(msg) { const r = $('#toast-root'); r.innerHTML = `<div class="toast" role="status">${esc(msg)}</div>`; clearTimeout(toast.t); toast.t = setTimeout(() => r.innerHTML = '', Math.min(7000, Math.max(2600, String(msg).length * 130))); }
+function toast(msg, btn) { // btn：{label, act, key}，例如剛記完可以馬上按「修改」
+  const r = $('#toast-root'); r.innerHTML = `<div class="toast" role="status"><span>${esc(msg)}</span>${btn ? `<button type="button" data-act="${esc(btn.act)}" data-key="${esc(btn.key || '')}">${esc(btn.label)}</button>` : ''}</div>`;
+  clearTimeout(toast.t); toast.t = setTimeout(() => r.innerHTML = '', Math.min(7000, Math.max(btn ? 5000 : 2600, String(msg).length * 130)));
+}
 const ICON = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9l8-5 8 5v10"/><path d="M9 19v-6h6v6"/></svg>',
   flow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>',
@@ -170,7 +173,9 @@ function changed() {
   cancelAnimationFrame(pend);
   pend = requestAnimationFrame(() => {
     recompute(); calm('view', render); showSync();
-    if ((GO === 'quick' || GO === 'camera') && !S.goDone && S.res) { S.goDone = true; sheetQuick(); if (GO === 'camera') setTimeout(() => { const c = $('#q-cam'); if (c) c.click(); }, 300); }
+    if (!S.goDone && S.res && resumeDraft()) S.goDone = true;
+    else if ((GO === 'quick' || GO === 'camera') && !S.goDone && S.res) { S.goDone = true; sheetQuick(); if (GO === 'camera') setTimeout(() => { const c = $('#q-cam'); if (c) c.click(); }, 300); }
+    S.goDone = S.goDone || !!S.res;
   });
 }
 // 存檔：先套用並存進這台裝置（斷線、關掉 App 都不會掉），上傳在背景做；上傳失敗由 store.onStatus 提醒，之後自動補傳。
@@ -1132,8 +1137,30 @@ const hasMouse = () => !!(window.matchMedia && matchMedia('(hover: hover) and (p
 function openSheet(html) {
   $('#sheet-root').innerHTML = `<div class="scrim" data-act="closesheet"><div class="sheet" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
   const f = (hasMouse() && $('#sheet-root .sheet input, #sheet-root .sheet select')) || $('#sheet-root .sheet'); if (f) f.focus({ preventScroll: true });
+  sheetState();
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; S.closeAsk = 0; if (S.reloadWait) reloadSoon(); }
+// 開著視窗時：背景不跟著捲；Android 返回鍵（手勢）和 Esc 關掉最上面那層，而不是離開 App
+let watcher = null;
+const topLayer = () => document.querySelector('.photoview') || $('#sheet-root .sheet');
+function sheetState() {
+  const on = !!topLayer(); document.documentElement.classList.toggle('sheet-open', on);
+  if (!on) { if (watcher) { watcher.destroy(); watcher = null; } return; }
+  if (watcher || !('CloseWatcher' in window)) return;
+  try { watcher = new CloseWatcher(); watcher.onclose = () => { watcher = null; closeTop(); sheetState(); }; } catch (e) { watcher = null; }
+}
+function closeTop() { const pv = document.querySelector('.photoview'); if (pv) { pv.remove(); sheetState(); } else askClose(); }
+// 手機鍵盤打開時：分頁列和「＋」先收起來，視窗用滿剩下的高度
+{
+  let full = window.innerHeight, w = window.innerWidth; const vv = window.visualViewport;
+  const fit = () => {
+    if (window.innerWidth !== w) { w = window.innerWidth; full = 0; } full = Math.max(full, window.innerHeight);
+    const gap = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0, a = document.activeElement; // iPhone 的鍵盤不會縮小頁面，要自己讓出高度
+    document.documentElement.style.setProperty('--kb', gap > 80 ? gap + 'px' : '0px');
+    document.documentElement.classList.toggle('kb', !!a && a.matches && a.matches('input, select, textarea') && (gap > 80 || window.innerHeight < full * 0.78));
+  };
+  window.addEventListener('resize', fit); if (vv) vv.addEventListener('resize', fit); document.addEventListener('focusout', () => setTimeout(fit, 0));
+}
+function closeSheet() { if ($('#qform')) clearDraft(); $('#sheet-root').innerHTML = ''; sheetState(); S.closeAsk = 0; if (S.reloadWait) reloadSoon(); }
 const sheetDirty = () => [...document.querySelectorAll('#sheet-root input, #sheet-root select, #sheet-root textarea')].some(isChanged) || !!($('#qform') && Q.photo);
 // 點到視窗外面、按 Esc：有打東西的話先問一次，再點一次才關
 function askClose() {
@@ -1626,13 +1653,13 @@ async function handleQuickPhoto(file) {
     Object.assign(Q, { photo: r.photo, invoice: r.invoice, qrCount: r.qrCount, sellerHit: null, dupOk: false });
     const p = r.invoice;
     if (p) {
-      $('#q-amt').value = p.amount; $('#q-date').value = p.date;
+      $('#q-amt').value = p.amount; renderDays(p.date);
       setQuickTrip(p.date, !!Q.cardKey); if (qCur()) { Q.cur = 'TWD'; renderFx(); } // 電子發票一定是台幣；日期變了，算不算旅行也要重看
       Q.receipt = 'paper'; Q.rcptTouched = true; renderReceiptBtn(); // 拍得到 QR Code 的電子發票證明聯＝紙本
       const prev = S.manual.filter(m => m.seller === p.seller && m.main).sort((a, b) => String(a.createdAt || a.date).localeCompare(String(b.createdAt || b.date))).pop();
-      if (prev) { Q.main = prev.main; Q.sub = prev.sub || null; if (prev.account) { Q.account = prev.account; Q.touched = true; } Q.sellerHit = prev.desc || prev.main; }
+      if (prev) { Q.main = prev.main; Q.sub = prev.sub || null; Q.picked = true; if (prev.account) { Q.account = prev.account; Q.touched = true; } Q.sellerHit = prev.desc || prev.main; }
       const d = $('#q-desc'); if (!d.value.trim()) d.value = E.invoiceDesc(p) || (prev && prev.desc) || '';
-      renderQuickCats();
+      guessFromDesc(); renderQuickCats();
     }
     renderPhotoBox();
   } catch (e) { box.innerHTML = `<div class="sub">${esc(e.message || '照片處理失敗')}</div>`; }
@@ -1642,7 +1669,7 @@ async function sheetPhoto(path, local, list) {
   const all = list && list.length ? list : [path]; let i = Math.max(0, all.indexOf(path));
   const root = document.createElement('div'); root.className = 'photoview';
   root.innerHTML = `<div class="photoview-bar"><span class="sub" data-pv="t">收據照片</span><span style="display:flex;gap:6px">${all.length > 1 ? '<button class="btn small" type="button" data-pv="prev" aria-label="上一張">‹</button><button class="btn small" type="button" data-pv="next" aria-label="下一張">›</button>' : ''}<button class="btn small" type="button" data-pv="close">關閉</button></span></div><div class="photoview-body"><div class="sub">載入中…</div></div>`;
-  document.body.appendChild(root);
+  document.body.appendChild(root); sheetState();
   const show = async () => {
     root.querySelector('[data-pv="t"]').textContent = all.length > 1 ? `收據照片 ${i + 1}／${all.length}` : '收據照片';
     const body = root.querySelector('.photoview-body'); body.innerHTML = '<div class="sub">載入中…</div>';
@@ -1650,7 +1677,7 @@ async function sheetPhoto(path, local, list) {
     catch (e) { body.innerHTML = `<div class="sub">${esc(e.message)}</div>`; }
   };
   root.addEventListener('click', e => { const b = e.target.closest('[data-pv]'); if (!b) return; const k = b.dataset.pv;
-    if (k === 'close') root.remove(); else if (k === 'prev') { i = (i - 1 + all.length) % all.length; show(); } else if (k === 'next') { i = (i + 1) % all.length; show(); } });
+    if (k === 'close') closeTop(); else if (k === 'prev') { i = (i - 1 + all.length) % all.length; show(); } else if (k === 'next') { i = (i + 1) % all.length; show(); } });
   let x0 = null; root.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
   root.addEventListener('touchend', e => { if (x0 == null || all.length < 2) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 50) { i = (i + (dx < 0 ? 1 : -1) + all.length) % all.length; show(); } });
   show();
@@ -1827,53 +1854,106 @@ function quickStats() {
     const t = tpl.get(k) || { desc, amount: amt, main: a.main, sub: a.sub, account: a.account, n: 0, last: '', ...(fx ? { cur: fx.cur, trip: a.trip, tripCat: a.tripCat } : {}) };
     t.n++; if (a.date > t.last) t.last = a.date; tpl.set(k, t);
     if (a.main) mainN.set(a.main, (mainN.get(a.main) || 0) + 1);
-    if (a.account) acctN.set(a.account, (acctN.get(a.account) || 0) + 1);
+    if (a.account && !fx) acctN.set(a.account, (acctN.get(a.account) || 0) + 1); // 外幣現金只在旅行中列出來
   }
   const often = [...tpl.values()].filter(t => t.n >= 2 && t.main).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last));
   const templates = often.filter(t => !t.cur).slice(0, 10), tripTpls = often.filter(t => t.cur && t.tripCat).slice(0, 10);
   const mains = [...new Set([...[...mainN.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]).filter(m => E.MAIN_CATS.includes(m)), ...E.MAIN_CATS])];
   const accts = [...acctN.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 5);
   const byDesc = new Map(); for (const a of [...rows].sort((x, y) => x.date.localeCompare(y.date))) byDesc.set((a.desc || a.bill || '').trim(), a);
-  return { templates, tripTpls, mains, accts, byDesc };
+  // 最近兩個月最常用的「主分類＋細項」，點一下就選好
+  const from = E.util.addDays(todayISO(), -60), combo = new Map(), subN = new Map();
+  for (const a of rows) { if (a.trip || !a.main) continue; const k = a.main + '|' + (a.sub || ''); subN.set(k, (subN.get(k) || 0) + 1); if (a.sub && a.date >= from) combo.set(k, (combo.get(k) || 0) + 1); }
+  const combos = [...combo].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => { const [main, sub] = k.split('|'); return { main, sub }; });
+  // 猜分類：看一年內記過的帳；旅行中另外猜旅行類別
+  const year = E.util.addDays(todayISO(), -400), past = S.res.app.filter(a => a.type === 'Expense' && a.date >= year && !a.excluded && (a.desc || '').trim());
+  const guess = E.catModel(past.filter(a => a.main && !a.trip && E.MAIN_CATS.includes(a.main))), tripGuess = E.catModel(past.filter(a => a.tripCat).map(a => ({ desc: a.desc, date: a.date, main: a.tripCat })));
+  return { templates, tripTpls, mains, accts, byDesc, combos, subN, guess, tripGuess };
 }
 function sheetQuick(pre = {}) {
   Object.keys(Q).forEach(k => delete Q[k]);
   const st = quickStats(); Q.st = st;
-  Object.assign(Q, { type: 'Expense', main: pre.main || null, sub: pre.prevSub || null, account: pre.account || st.accts[0] || '現金', cardKey: pre.cardKey || null, touched: !!pre.account, receipt: 'carrier' });
+  Object.assign(Q, { type: pre.type || 'Expense', main: pre.main || null, sub: pre.prevSub || null, account: pre.account || st.accts[0] || '現金', cardKey: pre.cardKey || null, touched: !!pre.account, picked: !!pre.main, receipt: 'carrier', draft: !pre.cardKey && !pre.einv });
   if (E.RECEIPTS.includes(pre.receipt)) { Q.receipt = pre.receipt; Q.rcptTouched = true; }
   setQuickTrip(pre.date || todayISO(), !!pre.cardKey);
   if (Q.trip && qCur()) { // 旅行中帶入舊帳：同一種外幣就帶外幣金額和類別；台幣的（發票、平常的帳）切回台幣，不要把 140 台幣當成 ¥140
     if (pre.fx && pre.fx.cur === Q.cur) { pre = { ...pre, amount: pre.fx.amt }; Q.tripCat = pre.tripCat || null; }
-    else if (pre.amount != null) Q.cur = 'TWD';
+    else if (pre.cur !== Q.cur && pre.amount != null) Q.cur = 'TWD';
   }
+  if (pre.tripCat && Q.trip) Q.tripCat = pre.tripCat;
   if (pre.einv) Q.invoice = { inv: pre.einv.inv, seller: pre.einv.sellerId, items: pre.einv.items.filter(i => i.amount !== 0).map(i => ({ name: i.name, qty: i.qty, price: i.price })), fromCarrier: true };
   openSheet(`<div class="qhead"><h3>${pre.cardKey ? '補記刷卡' : '記一筆'}</h3><div class="qcam"><button type="button" class="btn small" id="q-rcpt" data-act="qrcpt"></button><label class="btn small" for="q-cam">📷 拍收據</label><label class="btn small" for="q-pick">選照片</label>
       <input id="q-cam" type="file" accept="image/*" capture="environment" hidden><input id="q-pick" type="file" accept="image/*" hidden></div></div>
     <div id="q-photo-box"></div>
     ${pre.cardKey ? '' : '<div class="chips qtpl" id="q-tpl" hidden></div>'}
     <form class="form" id="qform" autocomplete="off">
-      <div class="qamt"><button type="button" class="qcur" id="q-cur" data-act="qcur" aria-label="切換幣別">NT$</button><input id="q-amt" name="amount" inputmode="decimal" placeholder="0" value="${pre.amount ?? ''}" aria-label="金額（可以打算式）" autocomplete="off"></div>
+      <div class="qamt"><button type="button" class="qcur" id="q-cur" data-act="qcur" aria-label="切換幣別">NT$</button><input id="q-amt" name="amount" inputmode="decimal" enterkeyhint="next" placeholder="0" value="${esc(pre.amount ?? '')}" aria-label="金額（可以打算式）" autocomplete="off"></div>
       <div class="qops">${[['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')'], ['⌫', 'del']].map(([l, v]) => `<button type="button" class="chip" data-act="qop" data-v="${v}" aria-label="${v === 'del' ? '刪一格' : l}">${l}</button>`).join('')}<span id="q-calc" class="num" hidden></span></div>
       <div id="q-fx" class="sub"></div>
-      <div class="field"><input id="q-desc" name="desc" list="q-descs" placeholder="寫點什麼（例如：午餐 牛肉麵）" value="${esc(pre.desc || '')}" aria-label="描述"><datalist id="q-descs">${[...st.byDesc.keys()].slice(-200).reverse().map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
+      <div class="field"><input id="q-desc" name="desc" list="q-descs" enterkeyhint="done" placeholder="買了什麼（會幫你猜分類）" value="${esc(pre.desc || '')}" aria-label="描述"><datalist id="q-descs">${[...st.byDesc.keys()].slice(-200).reverse().map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
       <div id="q-cats"></div>
-      <div class="fields2"><div class="field"><label for="q-date">日期</label><input id="q-date" name="date" type="date" value="${pre.date || todayISO()}"></div>
-        <div class="field" id="q-acct-box" hidden><label for="q-acct-sel">其他帳戶</label><select id="q-acct-sel">${accountOptions(Q.account).map(a => `<option ${a === Q.account ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div></div>
-      <details id="q-more"><summary>代墊／分攤</summary><div class="field" style="padding-top:8px"><label for="m-share">我負擔金額</label><input id="m-share" name="myShare" inputmode="decimal" placeholder="全部是我的就留空（可以只填下面每個人的金額）"></div>${whoEditor('q-who', [])}
+      <div id="q-days"></div>
+      <div class="field" id="q-acct-box" hidden><label for="q-acct-sel">其他帳戶</label><select id="q-acct-sel">${accountOptions(Q.account).map(a => `<option ${a === Q.account ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div>
+      <div id="q-type"></div>
+      <details id="q-more" ${pre.share != null || (pre.who || []).length ? 'open' : ''}><summary>代墊／分攤</summary><div class="field" style="padding-top:8px"><label for="m-share">我負擔金額</label><input id="m-share" name="myShare" inputmode="decimal" value="${esc(pre.share ?? '')}" placeholder="全部是我的就留空（可以只填下面每個人的金額）"></div>${whoEditor('q-who', [])}
         <div class="chips" data-gross-from="q-amt" style="padding-top:8px">${[['1/2', .5], ['1/3', 1 / 3], ['1/4', .25], ['2/4', .5]].map(([l, f]) => `<button type="button" class="chip" data-act="sharefrac" data-f="${f}">我出 ${l}</button>`).join('')}</div></details>
     </form>
     <div class="acts"><button class="btn" data-act="closesheet">取消</button>${pre.cardKey ? '' : '<button class="btn" data-act="qsave" data-again="1">記下並繼續</button>'}<button class="btn primary" data-act="qsave">記下來</button></div>`);
-  renderQuickCats(); renderReceiptBtn();
+  if ((pre.who || []).length) $('#q-who').innerHTML = pre.who.map(w => whoRow(w.n, w.a)).join('');
+  renderDays(pre.date || todayISO()); renderQuickCats(); renderReceiptBtn();
   if (pre.einv) $('#q-photo-box').innerHTML = `<div class="facts"><b>載具發票 ${esc(pre.einv.inv.slice(0, 2))}-${esc(pre.einv.inv.slice(2))}・${esc(pre.einv.seller)}</b><span class="sub">${esc(pre.einv.address || '')}</span>${einvItemsText(pre.einv, 99) ? `<span class="sub">${esc(einvItemsText(pre.einv, 99))}</span>` : ''}</div>`;
   for (const id of ['#q-cam', '#q-pick']) $(id).addEventListener('change', e => { handleQuickPhoto(e.target.files[0]); e.target.value = ''; });
   $('#q-amt').focus({ preventScroll: true });
-  $('#q-desc').addEventListener('change', () => guessReceipt());
-  $('#q-desc').addEventListener('change', e => { const hit = st.byDesc.get(e.target.value.trim()); if (hit) { if (!Q.main) { Q.main = hit.main; Q.sub = hit.sub; } if (!Q.touched && hit.account) Q.account = hit.account; if (!$('#q-amt').value) { const cur = qCur(); if (!cur) $('#q-amt').value = hit.gross ?? hit.amount; else if (hit.fx && hit.fx.cur === cur) $('#q-amt').value = hit.fx.amt; } renderFx(); calm('cats', renderQuickCats); } });
-  $('#q-acct-sel').addEventListener('change', e => { Q.account = e.target.value; Q.touched = true; renderQuickCats(); });
-  for (const id of ['#q-amt', '#q-desc', '#q-date']) $(id).addEventListener('input', () => { Q.sameOk = false; });
-  let ht; $('#q-amt').addEventListener('input', () => { renderFx(); clearTimeout(ht); ht = setTimeout(() => { const b = $('#q-budget'); if (b) b.innerHTML = quickBudget(); }, 250); }); // 只換預算那一行：整排重畫的話，剛好在點分類的那一下會沒反應
-  $('#q-date').addEventListener('change', e => { setQuickTrip(e.target.value, !!Q.cardKey); renderQuickCats(); });
+  const amt = $('#q-amt'), desc = $('#q-desc');
+  desc.addEventListener('change', () => { guessReceipt(); const hit = st.byDesc.get(desc.value.trim()); if (hit) { if (!Q.touched && hit.account && !tripOn()) Q.account = hit.account; if (!amt.value) { const cur = qCur(); if (!cur) amt.value = hit.gross ?? hit.amount; else if (hit.fx && hit.fx.cur === cur) amt.value = hit.fx.amt; } renderFx(); } calm('cats', () => { guessFromDesc(); renderQuickCats(); }); });
+  let dt; desc.addEventListener('input', () => { clearTimeout(dt); dt = setTimeout(() => { if (guessFromDesc()) calm('cats', renderQuickCats); }, 250); });
+  $('#q-acct-sel').addEventListener('change', e => { Q.account = e.target.value; Q.touched = true; renderQuickCats(); saveDraft(); });
+  for (const el of [amt, desc]) el.addEventListener('input', () => { Q.sameOk = false; });
+  let ht; amt.addEventListener('input', () => { renderFx(); clearTimeout(ht); ht = setTimeout(() => { const b = $('#q-budget'); if (b) b.innerHTML = quickBudget(); }, 250); }); // 只換預算那一行：整排重畫的話，剛好在點分類的那一下會沒反應
+  // 鍵盤的「下一個」：金額 → 描述；描述按完成就收起鍵盤（電腦上直接存）。選字中的 Enter 不算
+  amt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); desc.focus(); } });
+  desc.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; e.preventDefault(); if (hasMouse()) saveQuick(false); else desc.blur(); });
+  $('#qform').addEventListener('input', saveDraft);
   renderFx();
+  if (pre.desc && !Q.picked) { guessFromDesc(); renderQuickCats(); }
+}
+// 還沒自己選過分類的話，照描述先幫忙選好（畫面標「猜的」）。回傳有沒有變
+function guessFromDesc() {
+  if (Q.picked || Q.type !== 'Expense' || !Q.st) return false;
+  const d = ($('#q-desc') || {}).value || '', was = [Q.main, Q.sub, Q.tripCat].join('|');
+  if (tripOn()) { const g = E.guessCat(Q.st.tripGuess, d, todayISO()); Q.tripCat = g ? g.main : null; Q.guessed = !!g; }
+  else { const g = E.guessCat(Q.st.guess, d, todayISO()); Q.main = g ? g.main : null; Q.sub = g ? g.sub : null; Q.guessed = !!g; }
+  return [Q.main, Q.sub, Q.tripCat].join('|') !== was;
+}
+// 日期：今天、昨天、前天直接點，其他才開日曆
+const dayBefore = n => E.util.addDays(todayISO(), -n);
+function renderDays(date) {
+  const box = $('#q-days'); if (!box) return;
+  const near = [['今天', 0], ['昨天', 1], ['前天', 2]].map(([l, n]) => [l, dayBefore(n)]), other = !near.some(([, d]) => d === date);
+  box.innerHTML = `<div class="qrow"><span class="qlbl">日期</span><div class="chips">${near.map(([l, d]) => `<button type="button" class="chip" data-act="qday" data-v="${d}" aria-pressed="${d === date}">${l}</button>`).join('')}<label class="chip qdate" data-on="${other}"><span>${other ? `${+date.slice(5, 7)}/${+date.slice(8)}${date.slice(0, 4) === todayISO().slice(0, 4) ? '' : `（${date.slice(0, 4)}）`}` : '其他…'}</span><input id="q-date" name="date" type="date" value="${esc(date)}" aria-label="其他日期"></label></div></div>`;
+  const el = $('#q-date'); el.addEventListener('change', () => { if (el.value) pickDay(el.value); });
+  el.addEventListener('click', () => { if (hasMouse()) try { el.showPicker(); } catch (e) { /* 不支援就用鍵盤打 */ } }); // 電腦上點文字不會自己打開日曆
+}
+function pickDay(date) { Q.sameOk = false; setQuickTrip(date, !!Q.cardKey); renderDays(date); guessFromDesc(); renderQuickCats(); saveDraft(); }
+
+// ---------------- 記到一半的草稿：App 被系統關掉（切去拍照、看訊息）再回來還在
+const DRAFT = 'fin.draft';
+let draftT = 0;
+function saveDraft() {
+  clearTimeout(draftT);
+  draftT = setTimeout(() => {
+    const f = $('#qform'); if (!f || !Q.draft) return;
+    const v = id => ($(id) || {}).value || '', who = [...document.querySelectorAll('#q-who .whorow')].map(r => ({ n: r.querySelector('.who-n').value, a: r.querySelector('.who-a').value })).filter(w => w.n || w.a);
+    if (!v('#q-amt') && !v('#q-desc')) { clearDraft(); return; }
+    try { localStorage.setItem(DRAFT, JSON.stringify({ at: Date.now(), amount: v('#q-amt'), cur: Q.cur || 'TWD', desc: v('#q-desc'), date: v('#q-date'), type: Q.type, main: Q.picked ? Q.main : null, prevSub: Q.picked ? Q.sub : null, tripCat: Q.tripCat || null, account: Q.touched ? Q.account : null, receipt: Q.rcptTouched ? Q.receipt : null, share: v('#m-share') || null, who })); } catch (e) { /* 存不了就算了 */ }
+  }, 200);
+}
+function clearDraft() { clearTimeout(draftT); try { localStorage.removeItem(DRAFT); } catch (e) { /* 同上 */ } }
+// 半小時內的才接著記；更早的多半已經用別的方式記了
+function resumeDraft() {
+  let d = null; try { d = JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch (e) { /* 壞掉就丟掉 */ }
+  if (!d || Date.now() - d.at > 30 * 60e3) { clearDraft(); return false; }
+  sheetQuick(d); toast('剛才記到一半的還在，接著記就好'); return true;
 }
 // ---------------------------------------------------------------- 旅行模式（記帳時用外幣、算進旅遊）
 function setQuickTrip(date, isCard) {
@@ -1900,34 +1980,38 @@ function renderFx() {
   box.hidden = !foreign;
   const sl = document.querySelector('label[for="m-share"]'); if (sl) sl.textContent = foreign ? `我負擔金額（${Q.cur}）` : '我負擔金額';
 }
-const quickBudget = () => { const h = budgetHint(); return h ? `<div class="qrow"><span class="qlbl">預算</span><div class="chips">${h}</div></div>` : ''; };
+const quickBudget = () => { const h = budgetHint(); return h ? qRow('預算', h) : ''; };
+const chipBtn = (act, v, on, label) => `<button type="button" class="chip" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${esc(label ?? v)}</button>`;
+const qRow = (label, chips, note) => `<div class="qrow"><span class="qlbl">${esc(label)}${note ? `<i>${esc(note)}</i>` : ''}</span><div class="chips">${chips}</div></div>`;
 function renderQuickCats() {
-  const st = Q.st; const box = $('#q-cats'); if (!box) return;
-  const subs = Q.main ? [...new Set([...subOptions(Q.main), ...[...st.byDesc.values()].filter(a => a.main === Q.main && a.sub).map(a => a.sub)])] : [];
+  const st = Q.st, box = $('#q-cats'); if (!box) return;
   const accts = [...new Set([Q.account, ...(tripOn() && Q.trip.cashAccount ? [Q.trip.cashAccount] : []), ...st.accts])].filter(Boolean).slice(0, 6);
-  const typeRow = `<div class="qrow"><span class="qlbl">類型</span><div class="chips">${[['Expense', '支出'], ['Income', tripOn() ? '收入／退稅' : '收入']].map(([v, l]) => `<button type="button" class="chip" data-act="qtype" data-v="${v}" aria-pressed="${Q.type === v}">${l}</button>`).join('')}</div></div>`;
-  const acctRow = `<div class="qrow"><span class="qlbl">帳戶</span><div class="chips">${accts.map(m => `<button type="button" class="chip" data-act="qacct" data-v="${esc(m)}" aria-pressed="${Q.account === m}">${esc(m)}</button>`).join('')}<button type="button" class="chip" data-act="qacct" data-v="__other">其他…</button></div></div>`;
+  const acctRow = qRow('帳戶', accts.map(m => chipBtn('qacct', m, Q.account === m)).join('') + chipBtn('qacct', '__other', false, '其他…'));
+  $('#q-type').innerHTML = Q.cardKey ? '' : qRow('類型', chipBtn('qtype', 'Expense', Q.type === 'Expense', '支出') + chipBtn('qtype', 'Income', Q.type === 'Income', tripOn() ? '收入／退稅' : '收入'));
+  const guessed = Q.guessed && !Q.picked ? '猜的' : '';
   if (Q.type === 'Income') {
     const isubs = [...new Set([...(tripOn() ? ['退稅退款'] : []), ...subOptions('收入'), ...[...st.byDesc.values()].filter(a => a.main === '收入' && a.sub).map(a => a.sub)])].slice(0, 10);
-    box.innerHTML = `${typeRow}
-    ${isubs.length ? `<div class="qrow"><span class="qlbl">細項</span><div class="chips">${isubs.map(m => `<button type="button" class="chip" data-act="qsub" data-v="${esc(m)}" aria-pressed="${Q.sub === m}">${esc(m)}</button>`).join('')}</div></div>` : ''}
+    box.innerHTML = `${isubs.length ? qRow('細項', isubs.map(m => chipBtn('qsub', m, Q.sub === m)).join('')) : ''}
     ${acctRow}${tripOn() ? `<div class="sub">退稅、退款記在這裡：會從「${esc(Q.trip.name || '旅行')}」的花費扣掉；帳戶選${esc(Q.trip.cashAccount || '現金')}的話也會加回現金餘額。</div>` : ''}`;
     return;
   }
   if (tripOn()) {
     const mates = [...new Set([...(Q.paidBy ? [Q.paidBy] : []), ...(S.res.payables || []).map(p => p.who), ...E.whoNames(S.res.receivables)])].filter(n => n && n !== ME).slice(0, 5);
-    box.innerHTML = `${typeRow}
-    <div class="qrow"><span class="qlbl">${esc(Q.trip.name || '旅行')}</span><div class="chips">${E.TRIP_CATS.map(c => `<button type="button" class="chip" data-act="qtcat" data-v="${esc(c)}" aria-pressed="${Q.tripCat === c}">${esc(c)}</button>`).join('')}<button type="button" class="chip" data-act="qtoff">不算這趟旅行…</button></div></div>${tripBudgetHint(Q.trip, Q.tripCat)}
-    <div class="qrow"><span class="qlbl">誰付的</span><div class="chips"><button type="button" class="chip" data-act="qpaid" data-v="" aria-pressed="${!Q.paidBy}">我</button>${mates.map(n => `<button type="button" class="chip" data-act="qpaid" data-v="${esc(n)}" aria-pressed="${Q.paidBy === n}">${esc(n)}</button>`).join('')}<button type="button" class="chip" data-act="qpaid" data-v="__other">其他人…</button></div></div>
-    ${Q.paidBy ? `<div class="sub">${esc(Q.paidBy)} 先付的：金額打整張單，再到下面「代墊／分攤」填我負擔金額或按「我出 1/4」；沒填就當整筆都是你的份。只會記你那份，算成你欠 ${esc(Q.paidBy)}。</div>` : `<div class="qrow"><span class="qlbl">帳戶</span><div class="chips">${accts.map(m => `<button type="button" class="chip" data-act="qacct" data-v="${esc(m)}" aria-pressed="${Q.account === m}">${esc(m)}</button>`).join('')}<button type="button" class="chip" data-act="qacct" data-v="__other">其他…</button></div></div>`}`;
+    box.innerHTML = `${qRow(Q.trip.name || '旅行', E.TRIP_CATS.map(c => chipBtn('qtcat', c, Q.tripCat === c)).join('') + '<button type="button" class="chip" data-act="qtoff">不算這趟旅行…</button>', guessed)}${tripBudgetHint(Q.trip, Q.tripCat)}
+    ${qRow('誰付的', chipBtn('qpaid', '', !Q.paidBy, '我') + mates.map(n => chipBtn('qpaid', n, Q.paidBy === n)).join('') + chipBtn('qpaid', '__other', false, '其他人…'))}
+    ${Q.paidBy ? `<div class="sub">${esc(Q.paidBy)} 先付的：金額打整張單，再到下面「代墊／分攤」填我負擔金額或按「我出 1/4」；沒填就當整筆都是你的份。只會記你那份，算成你欠 ${esc(Q.paidBy)}。</div>` : acctRow}`;
     return;
   }
-  box.innerHTML = `${typeRow}
-    ${Q.trip ? `<div class="qrow"><span class="qlbl">旅行</span><div class="chips"><button type="button" class="chip" data-act="qtoff">改回算進${esc(Q.trip.name || '旅行')}</button></div></div>` : Q.tripSoon ? `<div class="qrow"><span class="qlbl">旅行</span><div class="chips"><button type="button" class="chip" data-act="qtripsoon">✈️ 算進${esc(Q.tripSoon.name || '旅行')}（出發前買的）</button></div></div>` : ''}
-    <div class="qrow"><span class="qlbl">分類</span><div class="chips">${st.mains.map(m => `<button type="button" class="chip" data-act="qmain" data-v="${esc(m)}" aria-pressed="${Q.main === m}">${esc(m)}</button>`).join('')}</div></div>
-    ${subs.length ? `<div class="qrow"><span class="qlbl">細項</span><div class="chips">${subs.map(m => `<button type="button" class="chip" data-act="qsub" data-v="${esc(m)}" aria-pressed="${Q.sub === m}">${esc(m)}</button>`).join('')}</div></div>` : ''}
+  // 還沒選：常用組合＋全部主分類；選好之後只留選到的，要換再點「換分類」
+  const open = !Q.main || Q.catOpen, combos = st.combos || [];
+  const subs = Q.main ? [...new Set([...subOptions(Q.main), ...[...st.byDesc.values()].filter(a => a.main === Q.main && a.sub).map(a => a.sub)])].filter(x => x !== '代墊款回收').sort((a, b) => (st.subN.get(Q.main + '|' + b) || 0) - (st.subN.get(Q.main + '|' + a) || 0)) : [];
+  const soon = Q.tripSoon ? `<button type="button" class="chip" data-act="qtripsoon">✈️ 算進${esc(Q.tripSoon.name || '旅行')}（出發前買的）</button>` : '';
+  box.innerHTML = `${open && combos.length ? qRow('常用', combos.map(c => `<button type="button" class="chip" data-act="qcombo" data-m="${esc(c.main)}" data-v="${esc(c.sub)}" aria-pressed="${Q.main === c.main && Q.sub === c.sub}">${esc(c.sub)}</button>`).join('')) : ''}
+    ${open ? qRow('分類', st.mains.map(m => chipBtn('qmain', m, Q.main === m)).join('')) : qRow('分類', chipBtn('qmain', Q.main, true) + '<button type="button" class="chip" data-act="qcatopen">換分類…</button>', guessed)}
+    ${subs.length ? qRow('細項', subs.map(m => chipBtn('qsub', m, Q.sub === m)).join('')) : ''}
     <div id="q-budget">${quickBudget()}</div>
-    <div class="qrow"><span class="qlbl">帳戶</span><div class="chips">${accts.map(m => `<button type="button" class="chip" data-act="qacct" data-v="${esc(m)}" aria-pressed="${Q.account === m}">${esc(m)}</button>`).join('')}<button type="button" class="chip" data-act="qacct" data-v="__other">其他…</button></div></div>`;
+    ${acctRow}
+    ${Q.trip ? qRow('旅行', `<button type="button" class="chip" data-act="qtoff">改回算進${esc(Q.trip.name || '旅行')}</button>`) : soon ? qRow('旅行', soon) : ''}`;
   guessReceipt();
 }
 // 常用範本：平常用台幣的；旅行中用外幣時只列這趟用外幣記過的（台幣金額不能直接當外幣）
@@ -1941,7 +2025,8 @@ function applyTemplate(i) {
   if (Q.type !== 'Expense') { Q.type = 'Expense'; renderReceiptBtn(); } // 範本都是支出
   $('#q-amt').value = t.amount; $('#q-desc').value = t.desc; Q.account = t.account; Q.touched = true;
   if (t.cur) Q.tripCat = t.tripCat; else { Q.main = t.main; Q.sub = t.sub; }
-  renderFx(); renderQuickCats();
+  Q.picked = true; Q.catOpen = false;
+  renderFx(); renderQuickCats(); saveDraft();
 }
 function saveQuick(again) {
   const f = Object.fromEntries(new FormData($('#qform')));
@@ -1949,9 +2034,9 @@ function saveQuick(again) {
   if (amount == null || isNaN(amount) || !amount) { toast(isNaN(amount) ? '金額的算式看不懂，再檢查一下' : '先輸入金額'); $('#q-amt').focus(); return; }
   if (amount < 0) { toast('金額算出來是負的，再檢查一下'); return; }
   const trip = tripOn() && (Q.type === 'Expense' || Q.type === 'Income') ? Q.trip : null;
-  if (trip && Q.type === 'Expense' && !Q.tripCat) { toast('選一個類別（餐飲、交通…）'); return; }
+  if (trip && Q.type === 'Expense' && !Q.tripCat) { toast('選一個類別（餐飲、交通…）'); $('#q-cats').scrollIntoView({ block: 'nearest' }); return; }
   if (trip && Q.type === 'Expense') { Q.main = '娛樂與個人享受'; Q.sub = '旅遊'; }
-  if (Q.type === 'Expense' && !Q.main) { toast('選一個分類'); return; }
+  if (Q.type === 'Expense' && !Q.main) { toast('選一個分類'); $('#q-cats').scrollIntoView({ block: 'nearest' }); return; }
   const detail = (S.config.detailMap || []).find(d => d.main === Q.main && d.sub === Q.sub) || (S.config.detailMap || []).find(d => d.main === Q.main);
   let share = f.myShare === '' || f.myShare == null ? null : qCalc(f.myShare);
   if (share != null && (isNaN(share) || share < 0 || share > amount)) { toast('我負擔金額要介於 0 和總金額之間'); return; }
@@ -1983,9 +2068,10 @@ function saveQuick(again) {
   if (Q.photo && S.db.queuePhoto) body.photos = [`photos/${body.date.slice(0, 7)}/${id}.jpg`];
   if (!write('manual/' + id, body)) return;
   if (body.photos) S.db.queuePhoto(body.photos[0], Q.photo.b64).then(kept => { if (!kept) toast('這台裝置存不下照片，照片只暫存在這次開啟中，請保持 App 開著直到上傳完'); });
-  toast(paidBy ? `已記下 ${body.desc || body.tripCat}：${paidBy} 先付，你那份 NT$ ${fmt(body.amount)}` : `已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`);
+  clearDraft();
+  toast(paidBy ? `已記下 ${body.desc || body.tripCat}：${paidBy} 先付，你那份 NT$ ${fmt(body.amount)}` : `已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`, again ? null : { label: '修改', act: 'editrow', key: 'M|' + id });
   if (again) { $('#q-amt').value = ''; $('#q-desc').value = ''; $('#m-share').value = ''; $('#q-who').innerHTML = whoRow(); $('#q-more').open = false; // 分攤也要清掉，不然會帶到下一筆
-    Q.main = Q.type === 'Income' ? '收入' : null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null, paidBy: null }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
+    Q.main = Q.type === 'Income' ? '收入' : null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null, paidBy: null, picked: false, guessed: false, catOpen: false }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
   else closeSheet();
 }
 
@@ -2004,17 +2090,20 @@ document.addEventListener('click', async e => {
   else if (a === 'flowyear') { S.flowYear = d.y; render(); }
   else if (a === 'catfilter') openList('cat:' + d.cat);
   else if (a === 'filter') { S.filter = d.f; render(); }
-  else if (a === 'editrow') sheetEditRow(d.key);
+  else if (a === 'editrow') { if (t.closest('.toast')) $('#toast-root').innerHTML = ''; sheetEditRow(d.key); }
   else if (a === 'editbank') sheetEditBank(d.key);
   else if (a === 'saverow') saveRow(d.key);
   else if (a === 'savebank') saveBank(d.key);
   else if (a === 'resetrow') { if (await remove('ovr/' + d.id)) { closeSheet(); toast('已還原'); } }
   else if (a === 'addmanual' || a === 'quick') sheetQuick();
   else if (a === 'qtpl') applyTemplate(+d.i);
-  else if (a === 'qmain') { Q.main = d.v; Q.sub = null; renderQuickCats(); }
-  else if (a === 'qsub') { Q.sub = Q.sub === d.v ? null : d.v; renderQuickCats(); }
-  else if (a === 'qacct') { if (d.v === '__other') { $('#q-acct-box').hidden = false; $('#q-acct-sel').focus(); } else { Q.account = d.v; renderQuickCats(); } }
-  else if (a === 'qtype') { Q.type = d.v; Q.sub = d.v === 'Income' && tripOn() ? '退稅退款' : null; if (d.v === 'Income') Q.main = '收入'; else Q.main = null; renderQuickCats(); renderReceiptBtn(); }
+  else if (a === 'qmain') { if (Q.main !== d.v) { Q.main = d.v; Q.sub = null; } Q.picked = true; Q.catOpen = false; renderQuickCats(); saveDraft(); }
+  else if (a === 'qcombo') { Q.main = d.m; Q.sub = d.v; Q.picked = true; Q.catOpen = false; renderQuickCats(); saveDraft(); }
+  else if (a === 'qcatopen') { Q.catOpen = true; renderQuickCats(); }
+  else if (a === 'qsub') { Q.sub = Q.sub === d.v ? null : d.v; Q.picked = true; renderQuickCats(); saveDraft(); }
+  else if (a === 'qacct') { if (d.v === '__other') { $('#q-acct-box').hidden = false; $('#q-acct-sel').focus(); } else { Q.account = d.v; Q.touched = true; renderQuickCats(); saveDraft(); } }
+  else if (a === 'qday') pickDay(d.v);
+  else if (a === 'qtype') { Q.type = d.v; Q.sub = d.v === 'Income' && tripOn() ? '退稅退款' : null; if (d.v === 'Income') Q.main = '收入'; else { Q.main = null; Q.picked = false; guessFromDesc(); } renderQuickCats(); renderReceiptBtn(); saveDraft(); }
   else if (a === 'qrcpt') { const R = E.RECEIPTS; Q.receipt = R[(R.indexOf(Q.receipt) + 1) % R.length]; Q.rcptTouched = true; renderReceiptBtn(); toast(RECEIPT_TIP[Q.receipt]); }
   else if (a === 'qsave') saveQuick(d.again === '1');
   else if (a === 'qop') {
@@ -2024,13 +2113,13 @@ document.addEventListener('click', async e => {
     inp.dispatchEvent(new Event('input')); inp.focus({ preventScroll: true });
   }
   else if (a === 'qcur') { if (Q.trip) { Q.cur = Q.cur === 'TWD' ? (Q.trip.cur || 'JPY') : 'TWD'; renderFx(); renderReceiptBtn(); } }
-  else if (a === 'qtcat') { Q.tripCat = Q.tripCat === d.v ? null : d.v; renderQuickCats(); }
+  else if (a === 'qtcat') { Q.tripCat = Q.tripCat === d.v ? null : d.v; Q.picked = true; renderQuickCats(); saveDraft(); }
   else if (a === 'qpaid') {
     let v = d.v; if (v === '__other') { v = E.whoName(prompt('誰先付的？（名字）') || ''); if (!v) return; }
     Q.paidBy = v && v !== ME ? v : null; renderQuickCats(); renderReceiptBtn();
   }
-  else if (a === 'qtripsoon') { if (Q.tripSoon) { Q.trip = Q.tripSoon; Q.tripOff = false; Q.cur = 'TWD'; renderFx(); renderQuickCats(); renderReceiptBtn(); } }
-  else if (a === 'qtoff') { Q.tripOff = !Q.tripOff; renderQuickCats(); renderReceiptBtn(); }
+  else if (a === 'qtripsoon') { if (Q.tripSoon) { Q.trip = Q.tripSoon; Q.tripOff = false; Q.cur = 'TWD'; Q.picked = false; guessFromDesc(); renderFx(); renderQuickCats(); renderReceiptBtn(); } }
+  else if (a === 'qtoff') { Q.tripOff = !Q.tripOff; Q.picked = false; guessFromDesc(); renderQuickCats(); renderReceiptBtn(); }
   else if (a === 'triplanded' || a === 'tripunland') {
     if (a === 'triplanded' && !confirmTwice(t, '再按一次：之後記的帳不算進旅行')) return;
     const list = E.tripList(S.config).map(x => x.id === d.id ? { ...x, landedAt: a === 'triplanded' ? new Date().toISOString() : null } : x); if (saveConfig({ trips: list, trip: null })) toast(a === 'triplanded' ? '歡迎回家！之後記的帳會算回日常' : '已取消，記帳會繼續算進旅行');
@@ -2233,7 +2322,7 @@ document.addEventListener('compositionend', e => {
   if (e.target.id === 'list-search') { S.q = e.target.value; renderListBody(); }
   if (S.renderLater) { S.renderLater = false; render(); }
 });
-document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; const pv = document.querySelector('.photoview'); if (pv) pv.remove(); else askClose(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !watcher) closeTop(); }); // 有 CloseWatcher 的瀏覽器由它處理
 document.addEventListener('dragover', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.add('over'); } });
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) d.classList.remove('over'); });
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); } });
