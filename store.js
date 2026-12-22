@@ -362,6 +362,7 @@
         else if (e.code) this.setStatus('error', e.message); else this.setStatus('offline', '沒有網路，已先存在這台裝置，連上網路後自動同步');
         waiters.forEach(w => w.reject(e)); this.flushing = null;
       };
+      let reloaded = false; // 有衝突、重新讀過檔才需要通知畫面；平常 write() 當下就通知過了，不用整本再算一次
       this.flushing = (async () => {
         await null; // 讓 this.flushing 先設定好：不然馬上失敗（保險擋下）時清不掉，下一次 flush 會無窮迴圈
         // 從快取開起來的：先確認 repo 還是 private、token 能寫，才准上傳
@@ -395,6 +396,7 @@
               if (attempt) await new Promise(k => setTimeout(k, 400 * attempt)); // 剛存完的內容 GitHub 可能還沒更新，隔一下再讀
               const r = await this.readFile(file, null);
               if (r) { this.files.set(file, r.sha); this.ingest(file, r.text); } else this.files.delete(file);
+              reloaded = true;
               this.replayPending(file); // 這一批，加上重新讀檔期間又記的（在 this.dirty），都要重新套回去
             }
           }
@@ -403,7 +405,7 @@
         this.setStatus(this.dirty.size ? 'saving' : 'synced');
         waiters.forEach(w => w.resolve());
         this.flushing = null;
-        this.emit();
+        if (reloaded) this.emit();
         if (this.again && !this.dirty.size) { this.again = false; this.refresh(); }
       })();
       return this.flushing;

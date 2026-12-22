@@ -492,6 +492,15 @@ console.log('einvoice blanks ok');
   assert.deepStrictEqual([p.actualMonths, p.restMonths, p.regInc, p.exp], [0, 12, 40000, 9000]);
   assert.strictEqual(E.recurring(L, '2029-12', []).length, 1);
 }
+// ---- 固定支出換了寫法（# → 房租）還是同一項，不能算兩次
+{
+  const row = (m, sub, desc, amount, fixed) => ({ month: m, date: m + '-05', include: 1, dup: 0, type: 'Expense', life: 1, amount, main: '住房', sub, desc, fixed });
+  const L = [row('2030-01', '房租', '#', 9000, '固定'), row('2030-02', '房租', '#', 9000, '固定'), row('2030-03', '房租', '房租', 9000, '固定'), row('2030-04', '房租', '房租三月', 9000, '固定'),
+    row('2030-02', '修繕', '換燈', 300, '變動'), row('2030-03', '修繕', '換燈', 310, '變動'), row('2030-04', '修繕', '換燈', 320, '變動'), row('2030-04', '修繕', '油漆', 5000, '變動')];
+  const r = E.recurring(L, '2030-04', []);
+  assert.deepStrictEqual(r.map(x => [x.desc, x.avg, x.months]), [['房租', 9000, 4], ['換燈', 310, 3]]);
+  assert.deepStrictEqual(r[0].names, ['房租三月'], '不同寫法列在旁邊，符號和細項本身的名字不列');
+}
 // ---- 關鍵字：空格、頓號、加號都是分隔，不分大小寫
 {
   assert.deepStrictEqual(E.kwList(['電話 Claude irent', '富邦+媽媽代墊']), ['電話', 'Claude', 'irent', '富邦', '媽媽代墊']);
@@ -537,3 +546,33 @@ console.log('stock backup ok');
   const moved = E.catModel([row('月費', '日常生活', null, '2028-01-01'), row('月費', '日常生活', null, '2028-02-01'), row('月費', '數位生產力', '軟體/訂閱', '2030-05-01')]); assert.strictEqual(E.guessCat(moved, '月費', '2030-05-10').main, '數位生產力', '改過分類的話，以最近的為準');
 }
 console.log('guess category ok');
+
+// ---- 代墊收回對銀行：選了轉帳就不用再分類；先記「轉帳了」的，明細匯入後自動對上；還旅伴的轉帳不算消費
+{
+  const cfg = { bankStart: '2030-01-01', trips: [{ id: 'tx', name: '旅行', start: '2030-05-01', end: '2030-05-03', cur: 'JPY', rate: 0.2 }] };
+  const m = (id, amount, my) => ({ id, date: '2030-05-02', amount, myShare: my, desc: id, main: '餐飲', account: '現金', txType: 'Expense', splits: [{ who: '小美', amt: amount - my }] });
+  const manual = [m('a', 300, 100), m('b', 500, 100), { id: 'c', date: '2030-05-02', amount: 400, desc: 'c', main: '餐飲', account: '旅伴先付', txType: 'Expense', paidBy: '阿哲', trip: 'tx' }];
+  const bank = rows => ({ kind: 'bank', account: '玉山', acctNo: '1', file: '2030-05_玉山.xlsx', month: '2030-05', rows: rows.map((r, i) => ({ time: '09000' + i, desc: '轉帳', in: 0, out: 0, ...r })) });
+  const run = (ovr, rows) => E.compute({ files: [bank(rows)], config: cfg, ovr, manual });
+  const later = id => ({ kind: 'settle', recvKey: 'M|' + id, who: '小美', txKey: 'bank:x1', amount: id === 'a' ? 200 : 400, createdAt: '2030-05-06T04:00:00Z' });
+  let r = run([later('a'), later('b')], [{ date: '2030-05-05', in: 600 }]);
+  assert.deepStrictEqual([r.bank[0].type, r.bank[0].bankType, r.issues.length], ['Transfer', 'FriendPayment', 0], '兩筆合計 600 對到同一筆轉帳，不用再分類'); assert.ok(r.receivables.every(x => x.open === 0));
+  r = run([later('a'), later('b')], [{ date: '2030-05-05', in: 600 }, { date: '2030-05-07', in: 600 }]); assert.strictEqual(r.issues.filter(i => i.type === '銀行待分類').length, 2, '有兩筆一樣的就不猜');
+  r = run([later('a'), later('b')], [{ date: '2030-06-05', in: 600 }]); assert.strictEqual(r.bank[0].type, 'Pending', '差太多天不算');
+  r = run([], [{ date: '2030-05-05', in: 600 }]); const key = r.bank[0].key; r = run([{ ...later('a'), txKey: key }], [{ date: '2030-05-05', in: 600 }]); assert.strictEqual(r.bank[0].type, 'Transfer', '直接選了那筆轉帳');
+  const pay = { kind: 'paysettle', payKey: 'M|c', who: '阿哲', txKey: 'bank:y1', amount: 400, createdAt: '2030-05-06T04:00:00Z' };
+  r = run([pay], [{ date: '2030-05-06', out: 400 }]); assert.strictEqual(r.bank[0].type, 'Transfer'); assert.ok(!r.ledger.some(x => x.src === 'BANK'), '還旅伴的轉帳不會再算一次消費'); assert.strictEqual(r.payables[0].open, 0);
+  assert.strictEqual(E.cashCheck(run([later('a')], []), {}, '2030-05', '現金').cashIn, 0, '轉帳不算進錢包現金');
+}
+// ---- 還沒記到的固定支出
+{
+  const cfg = { monthPlan: { goal: 0, salary: 1, partner: 0, fixed: [{ name: '房租', amount: 9000, main: '住房', subs: ['房租'] }, { name: '訂閱', amount: 300, subs: ['軟體/訂閱'] }, { name: '新項目', amount: 100, subs: ['沒記過'] }, { name: '車貸', debt: '車貸' }] }, debts: [{ name: '車貸', type: '車貸', principal: 100, rate: 0, n: 10, start: '2030-01', payment: 10 }] };
+  const row = (date, sub, main, amount) => ({ date, month: date.slice(0, 7), include: 1, dup: 0, type: 'Expense', life: 1, main, sub, amount, desc: sub });
+  const L = [row('2030-03-05', '房租', '住房', 9000), row('2030-04-05', '房租', '住房', 9000), row('2030-03-20', '軟體/訂閱', '數位生產力', 300), row('2030-04-20', '軟體/訂閱', '數位生產力', 300)];
+  const names = (day, extra = []) => E.fixedPending([...L, ...extra], cfg, '2030-05', '2030-05-' + day).map(x => x.name);
+  assert.deepStrictEqual(names('01'), []); assert.deepStrictEqual(names('04'), ['房租']); assert.deepStrictEqual(names('19'), ['房租', '訂閱']); assert.deepStrictEqual(names('25'), ['房租', '訂閱', '新項目']);
+  assert.deepStrictEqual(names('25', [row('2030-05-05', '房租', '住房', 9000)]), ['訂閱', '新項目'], '記了就不列');
+  const x = E.fixedPending(L, cfg, '2030-05', '2030-05-10')[0]; assert.deepStrictEqual([x.day, x.last.amount], [5, 9000]);
+  assert.deepStrictEqual(x.recent.map(r => r.desc), [x.last.desc], '同一個寫法只列最近一次');
+}
+console.log('settle & fixed ok');

@@ -129,6 +129,13 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     assert.ok(g.remote.manual.fromPhone, '另一台裝置記的也要保留');
     await s.refresh(); assert.ok(s.docs.has('manual/fromPhone'));
   }
+  { // 存檔順利時畫面只要更新一次（記下的當下）；撞到別台裝置、重新讀過檔才再更新
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load(); let n = 0; s.subs.add(() => n++);
+    const a = s.doc('manual/a').set({ date: '2026-11-06', amount: 1 }); await flushNow(s); await a; assert.strictEqual(n, 1, '上傳完不用整本再算一次');
+    g.otherDevice('fromPhone', { date: '2026-11-05', amount: 30 }); n = 0;
+    const b = s.doc('manual/b').set({ date: '2026-11-06', amount: 2 }); await flushNow(s); await b; assert.strictEqual(n, 2); assert.ok(s.docs.has('manual/fromPhone'), '另一台記的也要出現');
+  }
   { // 存檔撞到另一台裝置（409）→ 重新讀檔期間又記一筆：兩筆都要存上去
     mem.clear(); const g = slowGitHub();
     const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
