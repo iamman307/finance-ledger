@@ -1412,6 +1412,28 @@
   // 拿以前記過的帳比字：完整的詞、兩個字一組、最後一個字（飯、麵、茶…）。越少見的字越有參考價值，越近期的帳分量越重。
   // 只是先幫忙選好，畫面會標「猜的」；把握不夠就不猜。
   const halfWidth = s => txt(s).toLowerCase().replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  // 從刷卡通知、訂單訊息這類文字抓出金額、店名、日期。只拿來先幫忙填表單，抓不準就留空，不要亂猜
+  const PAY_AMT = /(?:NT\$|NTD|TWD|\$|新?[台臺]幣)\s*:?\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*元|(?:金額|消費|總計|合計|實付)\s*:?\s*([\d,]+(?:\.\d{1,2})?)(?![\d\/.:月年日-])/gi;
+  E.parsePay = function (text, today) {
+    const s = txt(text).normalize('NFKC').replace(/\s+/g, ' ').trim(), out = { amount: null, shop: null, date: null, card: /信用卡|刷卡|簽帳|unicard|末四碼|末4碼|卡號/i.test(s) };
+    const num = v => { const n = Number(v.replace(/,/g, '')); return n > 0 && n < 1e7 ? n : null; }, hits = []; // [把握, 金額]
+    for (const m of s.matchAll(PAY_AMT)) {
+      const v = num(m[1] || m[2] || m[3]), pre = s.slice(Math.max(0, m.index - 8), m.index) + (m[3] ? m[0] : '');
+      if (v == null || /(?:美金|美元|日[幣圓元]|韓[幣元]|泰銖|越南盾|港[幣元]|人民幣|歐元|英鎊|USD|JPY|KRW|THB|VND|HKD|CNY|EUR|GBP|US|HK)\s*:?\s*$/i.test(s.slice(0, m.index))) continue; // 外幣金額不要當成台幣
+      hits.push([(m[3] ? 1 : 2) + (/實付|實際|應付|總計|合計|消費|刷卡|交易金額|扣款/.test(pre) ? 2 : 0) - (/餘額|額度|可用|折扣|折抵|優惠|回饋|運費|點數|紅利/.test(pre) ? 3 : 0), v]);
+    }
+    const top = Math.max(0, ...hits.map(h => h[0])), best = [...new Set(hits.filter(h => h[0] === top).map(h => h[1]))]; if (best.length === 1 && top > 0) out.amount = best[0];
+    const shop = /(?:商店|特店|店家|商家|店名)(?:名稱)?\s*(?::\s*|(?=[「『"]))([^\s,，。;；()\[\]]{2,24})/.exec(s) || /(?:^|[\s,，。;；])(?:特約|消費)?(?:商店|特店|店家|商家|店名)(?:名稱)?\s+([^\s,，。;；()\[\]]{2,24})/.exec(s) || /(?:於|在)\s*([^\s,，。:]{2,20}?)\s*(?:消費|刷卡|付款|交易|支付)/.exec(s);
+    const name = shop && shop[1].replace(/^[「『"'“]+|[」』"'”]+$/g, ''); if (name && /[a-z\u4e00-\u9fff]/i.test(name) && !/^\d{1,2}[\/月]|^(?:消費|刷卡|付款|交易|支付)/.test(name)) out.shop = name;
+    for (const d of s.matchAll(/(?<!\d)(?:(\d{4})[\/.年-])?(\d{1,2})[\/月-](\d{1,2})日?(?!\d)/g)) {
+      if (!(+d[2] >= 1 && +d[2] <= 12 && +d[3] >= 1)) continue;
+      const iso = y => `${y}-${pad(+d[2])}-${pad(+d[3])}`, y = d[1] || (iso(today.slice(0, 4)) > today ? today.slice(0, 4) - 1 : today.slice(0, 4)), v = iso(y), back = dayDiff(today, v);
+      if (E.util.addDays(v, 0) === v && back >= 0 && back <= 60) { out.date = v; break; }
+    }
+    const short = !hits.length && s.length <= 30 && (/^([^\d\s]\D{0,20}?)\s*([\d,]+(?:\.\d{1,2})?)$/.exec(s) || /^([\d,]+(?:\.\d{1,2})?)\s*([^\d\s]\D{0,20})$/.exec(s)); // 「午餐 120」這種短句
+    if (short) { const k = /^\d/.test(short[1]) ? [short[1], short[2]] : [short[2], short[1]]; if (!/[$¥€£₩%\/#]|餘額|額度|點|回饋|編號|訂單|電話|[A-Z]{3}/.test(k[1])) { out.amount = num(k[0]); if (out.amount) out.shop = k[1].replace(/[\s:=]+$/, ''); } }
+    return out;
+  };
   // 帳上的描述和發票有沒有同一個店名或品名：連續兩個中文字，或三個以上的英文字母。公司名稱裡的「股份有限公司」不算
   const SHOP_STOP = /股份|有限|分公司|公司|企業|實業|國際|商行|新加坡商|台灣|臺灣|新竹|竹北|門市|營業處/g;
   function shopGrams(s) {
