@@ -78,7 +78,7 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     const bad = s.doc('manual/m3').set({ date: '2026-11-03', amount: 70 }); bad.catch(() => {}); await flushNow(s);
     await assert.rejects(() => bad, e => e.code === 'guard');
     assert.strictEqual(puts.length, 1, '不完整的資料不能寫回 GitHub');
-    assert.ok(JSON.parse(mem.get('fin.pending')).some(o => o.path === 'manual/m3'), '沒存成功的編輯要留在這台裝置');
+    assert.ok(JSON.parse(mem.get('fin.pending:o/r')).some(o => o.path === 'manual/m3'), '沒存成功的編輯要留在這台裝置');
   }
   { // 全新的 repo（還沒有 state.json）：可以正常建立
     mem.clear(); const puts = fakeGitHub({});
@@ -201,6 +201,68 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     assert.deepStrictEqual(kept, [true, true, true, true, true, false, false]);
     assert.strictEqual(await s.pendingPhotos(), 7, '存不下的照片還留在記憶體裡等上傳');
     LS_QUOTA = Infinity;
+  }
+  // ---- GitHub 回舊內容時，剛記的帳不能從畫面上消失（2026-12 真的發生過：加照片時整筆被蓋成只剩照片）
+  { // 同步檢查比存檔早送出、比存檔晚回來：回來的是存檔前的內容，要丟掉
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    const orig = globalThis.fetch; let release; const gate = new Promise(r => { release = r; }); let held = false;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!held && url.includes('/contents/state.json') && (opts.method || 'GET') === 'GET') { held = true; const r = await orig(url, { ...opts, headers: {} }); const body = await r.json(); await gate; return { ...r, json: async () => body }; }
+      return orig(url, opts);
+    };
+    const rp = s.refresh(); await tick(5);
+    const w = s.doc('manual/new').set({ date: '2026-11-06', amount: 80 }); await flushNow(s); await w;
+    release(); await rp;
+    assert.ok(s.docs.has('manual/new'), '存檔後才回來的舊內容不能套用');
+    assert.strictEqual(s.files.get('state.json'), 's' + g.sha, 'sha 要維持最新的');
+  }
+  { // 存檔後馬上同步，GitHub 還回舊版本：先不理它；真的是別台裝置改的照常套用
+    mem.clear(); const g = slowGitHub();
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    const old = { remote: JSON.parse(JSON.stringify(g.remote)), sha: g.sha };
+    const w = s.doc('manual/new').set({ date: '2026-11-06', amount: 80 }); await flushNow(s); await w;
+    const now = { remote: g.remote, sha: g.sha }; Object.assign(g, old); // GitHub 暫時回舊的
+    await s.refresh(); assert.ok(s.docs.has('manual/new'), '舊版本不能蓋掉剛記的');
+    Object.assign(g, now); g.otherDevice('fromPhone', { date: '2026-11-07', amount: 9 });
+    await s.refresh(); assert.ok(s.docs.has('manual/fromPhone') && s.docs.has('manual/new'), '別台裝置改的要拿到');
+  }
+  { // 手動記的帳沒有日期或金額就不寫，不會把原本的蓋成空殼
+    mem.clear(); fakeGitHub({});
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load();
+    for (const bad of [{ photos: ['x.jpg'] }, { date: '2026-11-01', amount: null }, { date: '', amount: 5 }, { date: '2026-11-01', amount: NaN }]) assert.throws(() => s.doc('manual/m1').set(bad), e => e.code === 'invalid');
+    assert.strictEqual(s.docs.get('manual/m1').desc, '午餐'); assert.strictEqual(s.dirty.size, 0);
+  }
+  { // 還沒上傳的編輯跟著資料 repo 走：換 repo 不會跑進去，換回來還在；舊版沒分 repo 的會搬過來
+    mem.clear(); globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    const a = new GitStore({ owner: 'o', repo: 'r', token: 't' }); a.doc('manual/off').set({ date: '2026-11-08', amount: 5 }).catch(() => {}); await flushNow(a);
+    const b = new GitStore({ owner: 'o', repo: 'other', token: 't' }); assert.strictEqual(b.restorePending(), 0); assert.ok(!b.docs.has('manual/off'));
+    const a2 = new GitStore({ owner: 'o', repo: 'r', token: 't' }); assert.strictEqual(a2.restorePending(), 1); assert.ok(a2.docs.has('manual/off')); clearTimeout(a2.timer);
+    mem.clear(); mem.set('fin.pending', JSON.stringify([{ op: 'set', path: 'manual/legacy', data: { date: '2026-11-09', amount: 6 } }]));
+    const c = new GitStore({ owner: 'o', repo: 'r', token: 't' }); assert.strictEqual(c.restorePending(), 1); clearTimeout(c.timer);
+    assert.ok(c.docs.has('manual/legacy')); assert.ok(!mem.has('fin.pending') && mem.has('fin.pending:o/r'));
+  }
+  { // 這台裝置存不下還沒上傳的編輯：要標記出來（App 會提醒不要關掉）
+    mem.clear(); LS_QUOTA = 200; globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); s.doc('manual/big').set({ date: '2026-11-08', amount: 5, desc: '長'.repeat(500) }).catch(() => {}); await flushNow(s);
+    assert.strictEqual(s.pendingKept, false); LS_QUOTA = Infinity;
+    s.persistPending(); assert.strictEqual(s.pendingKept, true);
+  }
+  { // 照片：正在上傳時又拍的也要送出去；跟別的存檔撞到（409）會再試，一張傳不上去不擋住後面的
+    mem.clear(); globalThis.indexedDB = fakeIndexedDB(); const puts = []; let clash = 2, open; const gate = new Promise(r => { open = r; });
+    globalThis.fetch = async (url, opts = {}) => {
+      const p = decodeURIComponent(url.replace('https://api.github.com/repos/o/r/contents/', '').split('?')[0]), json = (status, body) => ({ ok: status < 400, status, statusText: String(status), json: async () => body });
+      if ((opts.method || 'GET') !== 'PUT') return json(404, {});
+      if (p === 'photos/a.jpg') await gate;
+      if (p === 'photos/bad.jpg') return json(422, { message: 'nope' });
+      if (p === 'photos/b.jpg' && clash-- > 0) return json(409, { message: 'conflict' });
+      puts.push(p); return json(201, {});
+    };
+    const s = new GitStore({ owner: 'o', repo: 'r', token: 't' });
+    await s.queuePhoto('photos/a.jpg', 'A'); await s.queuePhoto('photos/bad.jpg', 'X'); await s.queuePhoto('photos/b.jpg', 'B');
+    open(); await s.photoFlushing;
+    assert.deepStrictEqual(puts, ['photos/a.jpg', 'photos/b.jpg']); assert.strictEqual(await s.pendingPhotos(), 1, '傳不上去的那張留著下次再試');
+    delete globalThis.indexedDB;
   }
   console.log('store tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

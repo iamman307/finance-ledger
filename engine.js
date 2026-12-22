@@ -86,7 +86,9 @@
     if (acct === '') acct = '0';
     return bank && acct ? bank + '/' + acct : null;
   }
-  E.util = { toISODate, toHHMMSS, toNum, numText, hash, addMonths, monthsBetween, dayDiff, normApp, normBank, cpMatchKey };
+  // 時間 → 這台裝置所在地的日期（存檔時間是 UTC，直接切字串在台灣早上 8 點前會差一天）
+  function localDate(t) { const d = t instanceof Date ? t : new Date(t || NaN); return isNaN(d) ? '' : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+  E.util = { localDate, toISODate, toHHMMSS, toNum, numText, hash, addMonths, monthsBetween, dayDiff, normApp, normBank, cpMatchKey };
 
   // ------------------------------------------------------------ file kinds
   // Classify a file by its folder path / name.
@@ -625,10 +627,15 @@
     // ======================= LEDGER =======================
     const start = cfg.bankStart || '2026-08-01';
     const ledger = [];
+    // 手動記的收入：存進銀行帳戶的以銀行明細為準，那個月的明細匯入前先算進來（provisional），匯入後換成銀行那筆，不會重複；
+    // 現金、其他帳戶（銀行看不到）的一直保留
+    const bankNames = [...new Set(bankFiles.map(f => normApp(f.account)).filter(Boolean))], bankSeen = new Set(bankFiles.map(f => normApp(f.account) + '|' + f.month));
+    const bankOf = r => { const a = normApp(r.account); return a === normApp(cfg.cardAccount || '玉山 unicard') ? null : bankNames.find(n => a.includes(n)) || null; };
+    for (const r of app) if (r.src === 'MANUAL' && r.type === 'Income' && !r.trip && r.date >= start) { const b = bankOf(r); r.keepIncome = !b || !bankSeen.has(b + '|' + r.month); if (b && r.keepIncome) r.provisional = true; }
     for (const r of app) {
       const keep = r.date < start || !['Income', 'Debt', 'Investment'].includes(r.type) ||
         (r.type === 'Debt' && r.main === '負債' && ['信貸本金', '機車貸款本金'].includes(r.sub)) ||
-        (r.type === 'Income' && r.trip && r.src === 'MANUAL'); // 旅行中的現金退稅：銀行看不到，保留手動紀錄
+        (r.type === 'Income' && r.trip && r.src === 'MANUAL') || r.keepIncome; // 旅行中的現金退稅：銀行看不到，保留手動紀錄
       if (keep) ledger.push({ ...r, matchStatus: '未對帳' });
     }
     for (const r of bank) {
@@ -950,14 +957,16 @@
     const withdrawn = res.bank.filter(b => ym(b.date) === m && b.dup === 0 && b.bankType === 'CashWithdrawal' && b.amount < 0).reduce((a, b) => a - b.amount, 0);
     const spentRows = res.ledger.filter(r => r.month === m && r.include === 1 && normApp(r.account) === acct && (r.type === 'Expense' || r.type === 'Investment' || r.type === 'Transfer') && r.src !== 'PAYROLL');
     const spent = spentRows.reduce((a, r) => a + (r.gross ?? r.amount), 0);
-    const cashOf = list => list.filter(st => String(st.txKey).startsWith('cash:') && String(st.createdAt || '').slice(0, 7) === m).reduce((a, st) => a + (+st.amount || 0), 0);
+    const cashOf = list => list.filter(st => String(st.txKey).startsWith('cash:') && localDate(st.createdAt).slice(0, 7) === m).reduce((a, st) => a + (+st.amount || 0), 0);
     const cashIn = cashOf(res.receivables.flatMap(x => x.settlements));
     const cashOut = cashOf((res.payables || []).flatMap(x => x.settlements)); // 用現金還旅伴
     const ready = opening != null && closing != null;
     return { month: m, opening, closing, withdrawn, spent, cashIn, cashOut, rows: spentRows.length, gap: ready ? Math.round(opening + withdrawn + cashIn - cashOut - spent - closing) : null, ready };
   };
-  E.emergencyMonths = function (ledger, nw, m, debts) {
-    const months = []; for (let k = 1; k <= 6; k++) months.push(addMonths(m, -k + 1));
+  E.emergencyMonths = function (ledger, nw, m, debts, today) {
+    // 還沒過完的這個月不拿來平均（才過幾天，花費會低估）
+    const from = today && today.slice(0, 7) === m && ledger.some(r => r.month < m) ? addMonths(m, -1) : m;
+    const months = []; for (let k = 1; k <= 6; k++) months.push(addMonths(from, -k + 1));
     const ess = months.map(x => ledger.filter(r => r.month === x && r.include === 1 && r.type === 'Expense' && r.life === 1 && r.essential === '必要').reduce((a, r) => a + r.amount, 0)).filter(v => v > 0);
     const avg = ess.length ? ess.reduce((a, v) => a + v, 0) / ess.length : 0;
     const debt = debts ? E.debtCashForMonth(debts, m) : 0;
@@ -1005,10 +1014,12 @@
     return [...out, ...loans].sort((a, b) => b.avg - a.avg);
   };
   // monthly budgets: { name, main?, subs?[], excludeSubs?[], keywords?[], amount }
+  // 關鍵字：頓號、逗號、空格、加號都當分隔（「電話 Claude」＝兩個關鍵字）
+  E.kwList = v => (Array.isArray(v) ? v : [v]).flatMap(k => txt(k).split(/[,，、;；\s＋+]+/)).filter(Boolean);
   E.budgetMatch = (b, r) => {
     if (r.type !== 'Expense' || r.life !== 1 || r.include !== 1) return false;
-    const kw = (b.keywords || []).filter(Boolean);
-    const text = (r.desc || '') + ' ' + (r.bill || '') + ' ' + (r.sub || '');
+    const kw = E.kwList(b.keywords || []).map(k => k.toLowerCase());
+    const text = ((r.desc || '') + ' ' + (r.bill || '') + ' ' + (r.sub || '')).toLowerCase();
     const kwHit = kw.length && kw.some(k => text.includes(k));
     if (b.main && r.main !== b.main && !kwHit) return false;
     if ((b.excludeSubs || []).includes(r.sub)) return false;

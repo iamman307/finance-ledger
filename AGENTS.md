@@ -32,7 +32,9 @@
 - 外幣金額字串一律用 `E.fxAmount(字串, 幣別)` 讀（越南盾／日幣／韓元的 `450.000` 是 450,000）；幣別符號用 `E.curSym`、名稱用 `E.CUR_NAME`。
 - 旅行設定一律用 `E.tripList(config)`／`E.tripById`，不要直接讀 `config.main.trip`（舊欄位）。
 - 照片佇列走 `store.js` 的 photoq（IndexedDB）；`queuePhoto` 是 async，回傳有沒有存進裝置。
-- 讀寫資料走 `S.db.doc(...)`／`write()`，不要直接呼叫 GitHub API。
+- 存資料走 `write(path, data)`／`remove(path)`／`saveConfig(patch)`：按下去就套用並存進裝置、背景上傳，斷線也算存好；回傳 false＝內容不對沒有存。只有匯入、還原這種要等真的傳上去的才直接 `await S.db.doc(...).set(...)`。不要直接呼叫 GitHub API。
+- 改一筆現有的帳，一定要先確認拿得到原本那筆（`manualById(id) || 打開視窗時記住的那筆`）再展開複製，拿不到就停下來。`{ ...undefined }` 存回去會把整筆蓋成空殼（2026-12 真的發生過）；`GitStore.validManual` 會擋沒有日期或金額的帳。
+- 頁面會因為同步整頁重畫：頁面裡的輸入欄一定要有 `id`，`keepView`／`restoreView` 才能保留打到一半的內容。
 - `app.js` 包在 IIFE 裡，瀏覽器測試時 `page.evaluate` 拿不到內部函式；請用畫面操作（點 `data-act` 按鈕）測。
 
 ## 一次開多個 PR（疊著開）
