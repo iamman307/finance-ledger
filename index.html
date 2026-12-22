@@ -96,7 +96,8 @@ h2 { font-size: 15px; margin: 0; letter-spacing: .04em; color: var(--ink-2); fon
 .btn.danger { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 40%, var(--rule-2)); }
 .btn.small { padding: 4px 10px; font-size: 13px; border-radius: 8px; }
 .btn:disabled { opacity: .5; cursor: default; }
-.linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-weight: 500; }
+.linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 7px 0; margin: -7px 0; font-weight: 500; } /* 上下多留 7px 好按，位置不變 */
+.cat.linkbtn { padding: 4px 0; margin: -4px 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* bars */
 .cats { display: grid; gap: 8px; }
