@@ -284,5 +284,51 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     gh(null, { offline: true }); await assert.rejects(put(), TypeError);
     gh(null); const s = S(); await s.putText('backup/x.json', '新', 'm'); assert.ok(![...s.docs.keys()].some(k => k.includes('backup')) && ![...mem.keys()].some(k => k.startsWith('fin.c.')), '不進 docs、不佔快取');
   }
+  // ---- 先用快取開起來，再連線
+  const boot = async (o = {}) => { const s = new GitStore({ owner: 'o', repo: o.repo || 'r', token: 't' }); return [s, await s.startFromCache()]; };
+  for (const idb of [true, false]) { // IndexedDB 和退回 localStorage 兩種都要能用
+    mem.clear(); if (idb) globalThis.indexedDB = fakeIndexedDB(); else delete globalThis.indexedDB;
+    const g = slowGitHub(), slow = globalThis.fetch; let access = 'ok', gets = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      const p = url.replace('https://api.github.com/repos/o/r', '').split('?')[0], json = (status, body) => ({ ok: status < 400, status, statusText: String(status), headers: { get: () => null }, json: async () => body });
+      if (access === 'off') throw new TypeError('Failed to fetch');
+      if (p === '') return access === '401' ? json(401, { message: 'Bad credentials' }) : json(200, { private: access !== 'public', default_branch: 'main', permissions: { push: true } });
+      if (access === '401') return json(401, { message: 'Bad credentials' });
+      gets++; return slow(url, opts);
+    };
+    { const [s, ok] = await boot(); assert.strictEqual(ok, false, '第一次沒有快取'); await s.checkAccess(); await s.load(); const w = s.doc('manual/c1').set({ date: '2026-11-10', amount: 7 }); await flushNow(s); await w; await s.refresh(); await tick(5); }
+    { const [s, ok] = await boot(); assert.ok(ok && s.docs.has('manual/m1') && s.docs.has('manual/c1'), '沒連線就有上次的內容'); assert.strictEqual((await boot({ repo: 'other' }))[1], false, '別的 repo 讀不到');
+      const n = g.gets; await s.connect(); assert.strictEqual(s.status, 'synced'); assert.strictEqual(g.inm[n], '"s' + g.sha + '"', '沒變的話帶 ETag 問，不用重新下載');
+      g.otherDevice('fromPhone', { date: '2026-11-11', amount: 3 }); await s.refresh(); assert.ok(s.docs.has('manual/fromPhone')); await tick(5); }
+    { access = 'off'; const [s, ok] = await boot(); assert.ok(ok && s.docs.has('manual/fromPhone')); s.doc('manual/off1').set({ date: '2026-11-12', amount: 4 }).catch(() => {}); await flushNow(s); assert.strictEqual(s.status, 'offline'); await assert.rejects(s.connect()); assert.strictEqual(s.pendingOps().length, 1);
+      access = 'ok'; await s.connect(); assert.ok(g.remote.manual.off1, '連上後補傳'); assert.strictEqual(s.pendingOps().length, 0); await tick(5); }
+    { access = '401'; const [s] = await boot(), before = g.puts; s.doc('manual/exp').set({ date: '2026-11-13', amount: 5 }).catch(() => {}); await flushNow(s); assert.strictEqual(s.status, 'auth'); assert.strictEqual(g.puts, before);
+      const [s2] = await boot(); assert.strictEqual(s2.restorePending(), 1, 'token 過期時記的帳還在'); clearTimeout(s2.timer); access = 'ok'; await s2.connect(); assert.ok(g.remote.manual.exp, '換好 token 後補傳'); await tick(5); }
+    { access = 'public'; const [s] = await boot(), before = g.puts; s.doc('manual/pub').set({ date: '2026-11-14', amount: 6 }).catch(() => {}); await flushNow(s); assert.strictEqual(g.puts, before, 'repo 變公開就不准寫'); await assert.rejects(s.connect(), e => e.code === 'public_repo'); }
+    if (!idb) assert.ok([...mem.keys()].some(k => k.startsWith('fin.c.')));
+  }
+  { // 舊版放在 localStorage 的快取：搬進 IndexedDB，把 localStorage 的空間還出來（跟 Stock Claude 共用）
+    mem.clear(); globalThis.indexedDB = fakeIndexedDB(); mem.set('fin.c.state.json', JSON.stringify({ sha: 's9', text: STATE })); mem.set('fin.c.raw/2026-11.json', JSON.stringify({ sha: 'r1', text: '{}' })); mem.set('stock-claude:db', 'X');
+    const [s, ok] = await boot(); assert.ok(ok && s.files.get('state.json') === 's9' && s.files.get('raw/2026-11.json') === 'r1');
+    assert.deepStrictEqual([...mem.keys()], ['stock-claude:db'], '別的 App 的資料不能動');
+  }
+  { // 離線時少了某個舊月份要看得出來；別台裝置刪掉的原始檔這裡也拿掉；壞掉的快取不能讓 App 打不開
+    mem.clear(); globalThis.indexedDB = fakeIndexedDB(); const raw = { '2026-10': '{"app.2026-10.a":{"kind":"app","month":"2026-10","rows":[]}}', '2026-11': '{"app.2026-11.a":{"kind":"app","month":"2026-11","rows":[]}}' };
+    globalThis.fetch = async (url, opts = {}) => { const p = url.replace('https://api.github.com/repos/o/r', '').split('?')[0], json = (status, body) => ({ ok: status < 400, status, statusText: String(status), headers: { get: () => null }, json: async () => body });
+      if (p === '') return json(200, { private: true, default_branch: 'main', permissions: { push: true } });
+      if (p === '/contents/raw') return json(200, Object.keys(raw).map(m => ({ type: 'file', name: m + '.json', path: 'raw/' + m + '.json', sha: 'x' + m })));
+      if (p === '/contents/state.json') return json(200, { path: 'state.json', sha: 's1', size: 9, content: b64(STATE), encoding: 'base64' });
+      const m = p.match(/raw\/(.*)\.json/); return m && raw[m[1]] ? json(200, { path: p.slice(10), sha: 'x' + m[1], size: 9, content: b64(raw[m[1]]), encoding: 'base64' }) : json(404, {}); };
+    const [s] = await boot(); await s.checkAccess(); await s.load(); await tick(5);
+    await s.cache.del('raw/2026-10.json'); const [a] = await boot(); assert.deepStrictEqual(a.missing, ['raw/2026-10.json']); await a.connect(); assert.deepStrictEqual([a.missing, a.docs.has('raw/app.2026-10.a')], [[], true], '連線後補齊'); await tick(5);
+    delete raw['2026-10']; const [b] = await boot(); assert.ok(b.docs.has('raw/app.2026-10.a')); await b.connect(); assert.ok(!b.docs.has('raw/app.2026-10.a') && b.docs.has('raw/app.2026-11.a')); await tick(5);
+    await b.cache.put('raw/2026-11.json', { sha: 'bad', text: '{壞掉' }); const [c, ok] = await boot(); assert.ok(ok && c.docs.has('config/main'));
+    await c.cache.put('state.json', { sha: 'bad', text: '{壞掉' }); await tick(5); assert.strictEqual((await boot())[1], false, '主檔壞掉就重新下載');
+  }
+  { // 被「資料不完整」保險擋下之後，再存一次不能卡死（以前會無窮迴圈）
+    mem.clear(); delete globalThis.indexedDB; fakeGitHub({}); const s = new GitStore({ owner: 'o', repo: 'r', token: 't' }); await s.load(); s.docs.delete('config/main');
+    s.doc('manual/g1').set({ date: '2026-11-03', amount: 70 }).catch(() => {}); await flushNow(s); assert.strictEqual(s.flushing, null);
+    s.doc('manual/g2').set({ date: '2026-11-03', amount: 71 }).catch(() => {}); await flushNow(s); assert.strictEqual(s.status, 'error');
+  }
   console.log('store tests passed');
 })().catch(e => { console.error(e); process.exit(1); });
