@@ -1,6 +1,6 @@
-/* 家計帳簿 1.27.0 — app shell cache only; ledger data is never cached by the service worker. */
-const CACHE = 'finance-ledger-1.27.0';
-const ASSETS = ['./', './index.html', './engine.js?v=1.27.0', './store.js?v=1.27.0', './app.js?v=1.27.0', './manifest.webmanifest', './icon.svg', './icon-192.png', './jsQR.js?v=1.27.0'];
+/* 家計帳簿 1.28.0 — app shell cache only; ledger data is never cached by the service worker. */
+const CACHE = 'finance-ledger-1.28.0';
+const ASSETS = ['./', './index.html', './engine.js?v=1.28.0', './store.js?v=1.28.0', './app.js?v=1.28.0', './manifest.webmanifest', './icon.svg', './icon-192.png', './jsQR.js?v=1.28.0'];
 // 畫面用來確認自己是不是最新版（是的話就不用重新載入）
 self.addEventListener('message', e => { if (e.data === 'version' && e.ports[0]) e.ports[0].postMessage(CACHE.replace('finance-ledger-', '')); });
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(checkShell).then(() => self.skipWaiting())));

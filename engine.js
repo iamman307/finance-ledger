@@ -88,7 +88,7 @@
   }
   // 時間 → 這台裝置所在地的日期（存檔時間是 UTC，直接切字串在台灣早上 8 點前會差一天）
   function localDate(t) { const d = t instanceof Date ? t : new Date(t || NaN); return isNaN(d) ? '' : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-  E.util = { localDate, toISODate, toHHMMSS, toNum, numText, hash, addMonths, monthsBetween, dayDiff, normApp, normBank, cpMatchKey };
+  E.util = { localDate, monthDays: m => new Date(+m.slice(0, 4), +m.slice(5), 0).getDate(), toISODate, toHHMMSS, toNum, numText, hash, addMonths, monthsBetween, dayDiff, normApp, normBank, cpMatchKey };
 
   // ------------------------------------------------------------ file kinds
   // Classify a file by its folder path / name.
@@ -640,6 +640,23 @@
       r.include = r.type === 'Pending' || r.dup === 1 ? 0 : 1;
       void pick;
     }
+    // 代墊收回、還旅伴的錢對到銀行：
+    // 1) 直接選了某筆轉帳（txKey＝銀行那筆的 key）；2) 記帳當下明細還沒匯入，先記「轉帳了」（txKey＝bank:…），
+    //    匯入後找金額一樣（差 1 元內）、前後 10 天內唯一的一筆對上。對到的如果還是待分類，就不用再分類一次。
+    const bankByKey = new Map(bank.filter(b => b.dup === 0).map(b => [b.key, b]));
+    const pairBank = (list, dir) => {
+      const g = new Map(), used = new Set(list.map(st => st.txKey));
+      for (const st of list) if (String(st.txKey).startsWith('bank:')) { const x = g.get(st.txKey) || { sum: 0, date: localDate(st.createdAt) }; x.sum += +st.amount || 0; g.set(st.txKey, x); }
+      const hits = [...used].map(k => bankByKey.get(k)).filter(Boolean);
+      for (const [tx, x] of g) {
+        const c = [...bankByKey.values()].filter(b => b.amount * dir > 0 && !used.has(b.key) && ['FriendPayment', 'UnclassifiedInflow', 'UnclassifiedOutflow'].includes(b.bankType) && Math.abs(Math.abs(b.amount) - x.sum) <= 1 && Math.abs(dayDiff(b.date, x.date)) <= 10);
+        if (c.length === 1) { used.add(c[0].key); c[0].settledBy = tx; hits.push(c[0]); }
+      }
+      for (const b of hits) if (b.type === 'Pending') { b.bankType = 'FriendPayment'; b.type = 'Transfer'; b.rule = dir > 0 ? '代墊收回' : '還旅伴'; b.include = 1; }
+      return hits;
+    };
+    pairBank(settles, 1);
+    for (const b of pairBank(paySettles, -1)) paidTx.add(b.key); // 還旅伴的轉帳不能再算成消費
 
     // ======================= LEDGER =======================
     const start = cfg.bankStart || '2026-08-01';
@@ -1011,15 +1028,17 @@
     const income = act.income + fc.income, expense = act.expense + fc.expense, debt = act.debt + fc.debt;
     return { year, actualMonths: actual.length, restMonths: rest.length, regInc, regIncAuto: !opts.monthlyIncome, exp, bonus, act, fc, income, expense, debt, surplus: income - expense - debt, rate: income ? (income - expense - debt) / income : 0 };
   };
-  // recurring / fixed outflows seen in recent months
+  // 近 4 個月的固定／週期性支出。標成「固定」的照細項合計（房租、孝親、保險…），不看描述：
+  // 同一筆換了寫法（舊 APP 記「#」、後來記「房租」）會被當成兩項、金額算兩次。其他的看描述，三個月以上金額差不多才算。
   E.recurring = function (ledger, lastActual, debts) {
     const months = [0, 1, 2, 3].map(i => addMonths(lastActual, -i));
     const rows = ledger.filter(r => months.includes(r.month) && r.include === 1 && r.type === 'Expense' && r.life === 1);
-    const g = new Map();
-    for (const r of rows) {
-      const k = [r.main, r.sub, normApp(r.desc || r.bill || '').slice(0, 12)].join('|');
-      const x = g.get(k) || { main: r.main, sub: r.sub, desc: (r.desc || r.bill || '').trim(), fixed: r.fixed, byMonth: {}, account: r.account };
-      x.byMonth[r.month] = (x.byMonth[r.month] || 0) + r.amount; if (r.fixed === '固定') x.fixed = '固定'; g.set(k, x);
+    const g = new Map(), named = d => /[a-z0-9\u4e00-\u9fff]/i.test(d);
+    for (const r of [...rows].sort((a, b) => b.date.localeCompare(a.date))) {
+      const fixed = r.fixed === '固定', desc = txt(r.desc || r.bill), name = normApp(desc).slice(0, 12), k = [r.main, r.sub, fixed ? '固定' : name].join('|');
+      const x = g.get(k) || { main: r.main, sub: r.sub, desc: fixed ? r.sub || r.main : desc, fixed: r.fixed, byMonth: {}, account: r.account, names: [] };
+      x.byMonth[r.month] = (x.byMonth[r.month] || 0) + r.amount; g.set(k, x);
+      if (fixed && named(desc) && desc !== x.desc && !x.names.some(n => normApp(n).slice(0, 12) === name)) x.names.push(desc); // 新的在前面
     }
     const out = [];
     for (const x of g.values()) {
@@ -1027,7 +1046,7 @@
       const stable = Math.max(...vals) <= Math.min(...vals) * 1.35;
       if ((x.fixed === '固定' && n >= 2) || (n >= 3 && stable && Math.min(...vals) >= 50)) out.push({ ...x, months: n, avg: Math.round(median(vals)), monthly: Math.round(avg) });
     }
-    const loans = (debts || []).map(d => ({ d, s: E.debtStatus(d, lastActual) })).filter(x => x.s.active).map(x => ({ main: '貸款分期', sub: x.d.type, desc: x.d.name, months: 4, avg: Math.round(x.s.payment), monthly: Math.round(x.s.payment), loan: true }));
+    const loans = (debts || []).map(d => ({ d, s: E.debtStatus(d, lastActual) })).filter(x => x.s.active).map(x => ({ main: '貸款分期', sub: x.d.type, desc: x.d.name, months: 4, avg: Math.round(x.s.payment), monthly: Math.round(x.s.payment), loan: true }))
     return [...out, ...loans].sort((a, b) => b.avg - a.avg);
   };
   // monthly budgets: { name, main?, subs?[], excludeSubs?[], keywords?[], amount }
@@ -1172,6 +1191,23 @@
       perDayToday: daysLeft ? (left + todaySpent) / daysLeft : null,
       saved: goal + left, variable, budgets, cardInst: E.cardInstForMonth(cfg.cardInstallments, m),
       excluded: { trip: sum(trip), tripN: trip.length, payroll: sum(payroll), payrollN: payroll.length, otherIncome: sum(otherIncome), otherIncomeRows: otherIncome } };
+  };
+
+  // ------------------------------------------------------------ 這個月還沒記到的固定支出
+  // 看前 6 個月同一項通常幾號付：快到了（或過了）還沒有紀錄才列出來。貸款分期自動扣款，不列。
+  E.fixedPending = function (ledger, cfg, m, today) {
+    const p = E.spendPlan(ledger, cfg, m, today); if (!p || !p.cur) return [];
+    const since = addMonths(m, -6), out = [];
+    for (const x of p.items) {
+      if (x.debt || x.actual > 0 || !(x.expected > 0) || !(x.main || (x.subs || []).length || (x.keywords || []).length)) continue;
+      const past = ledger.filter(r => r.month >= since && r.month < m && !r.trip && E.budgetMatch(x, r)).sort((a, b) => a.date.localeCompare(b.date));
+      const last = past[past.length - 1] || null, day = past.length ? median(past.map(r => +r.date.slice(8))) : null;
+      // 一項裡面可能有好幾筆（保險＝兩張保單、訂閱＝好幾個），列出近三個月各自最後一次的樣子
+      const seen = new Set(), recent = past.slice().reverse().filter(r => { const k = normApp(r.desc || r.bill || ''); if (r.month < addMonths(m, -3) || seen.has(k)) return false; seen.add(k); return true; });
+      if (day != null ? p.day < day - 2 : p.day < 20) continue;
+      out.push({ name: x.name, main: x.main || null, subs: x.subs || [], expected: x.expected, day: day == null ? null : Math.round(day), last, recent });
+    }
+    return out;
   };
 
   // ------------------------------------------------------------ 從描述猜分類
