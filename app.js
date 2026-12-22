@@ -329,11 +329,13 @@ function viewHome() {
     <div class="chart" id="trend">${trendSvg()}</div>
   </section>`;
   // 銀行明細要到下個月才匯入，這個月的收入和結餘還看不出來，先不放會嚇到人的負數
+  const away = (t => !!t && !t.landedAt)(E.tripForDate(S.config, today)); // 人在國外：這趟的卡片放最上面
   if (cur) return `${head}
+  ${away ? tripPanels() : ''}
   ${spendPanel(m)}
   <div class="grid2">${todoPanel()}${recentPanel()}</div>
   ${budgetPanel(m)}
-  ${tripPanels()}
+  ${away ? '' : tripPanels()}
   <div class="grid2">${cats}${monthSoFar(m, s, st)}</div>
   ${chart}`;
   return `${head}
@@ -417,7 +419,7 @@ function recentPanel() {
 function whoRow(n = '', a = '') { return `<div class="whorow"><input class="who-n" list="wholist" value="${esc(n)}" placeholder="名字" autocomplete="off"><input class="who-a" inputmode="decimal" value="${a}" placeholder="金額（空白＝平分）"><button type="button" class="whodel" data-act="whodel" aria-label="移除">✕</button></div>`; }
 function whoEditor(id, people) {
   const rows = people && people.length ? people : [{ who: '', amt: null }];
-  const names = E.whoNames(S.res ? S.res.receivables : []).slice(0, 8);
+  const names = whoAll().slice(0, 8);
   ensureWhoList();
   return `<div class="field whofield"><label>代墊對象</label><div class="whobox" id="${id}">${rows.map(p => whoRow(p.who || '', rows.length > 1 && p.amt != null ? Math.round(p.amt) : '')).join('')}</div>
     <div class="chips whonames">${names.map(n => `<button type="button" class="chip" data-act="whopick" data-n="${esc(n)}">${esc(n)}</button>`).join('')}<button type="button" class="chip" data-act="whoadd">＋再加一個人</button></div></div>`;
@@ -425,7 +427,12 @@ function whoEditor(id, people) {
 function ensureWhoList() {
   let dl = document.getElementById('wholist');
   if (!dl) { dl = document.createElement('datalist'); dl.id = 'wholist'; document.body.appendChild(dl); }
-  dl.innerHTML = E.whoNames(S.res ? S.res.receivables : []).map(n => `<option value="${esc(n)}">`).join('');
+  dl.innerHTML = whoAll().map(n => `<option value="${esc(n)}">`).join('');
+}
+// 代墊對象的名單：這趟（或最近一趟）的旅伴排前面
+function whoAll() {
+  const t = Q.trip || E.tripList(S.config).filter(x => x.end >= dayBefore(45)).pop();
+  return [...new Set([...E.tripMates(t).map(x => x.who), ...E.whoNames(S.res ? S.res.receivables : [])])];
 }
 function rowPeople(r) {
   const rv = S.res.receivables.find(x => x.key === r.key);
@@ -456,9 +463,9 @@ function readWho(box, total, myShare, rate, conv, cur) {
     if (blanks.length) { if (rest < 0) return { err: `我負擔＋代墊已經超過總額 ${fmt(total)}` }; for (const b of blanks) b.amt = Math.round(rest / blanks.length); }
     else if (Math.abs(rest) > 1) return { err: `金額對不上：總額 ${fmt(total)} − 我 ${fmt(myShare)} − 代墊 ${fmt(given)} ＝ ${rest > 0 ? '還差 ' : '多了 '}${fmt(Math.abs(rest))}` };
   }
-  const splits = rows.map(x => ({ who: x.who, amt: Math.round(x.amt) }));
-  return { myShare, splits, splitWith: splits.length === 1 ? splits[0].who : splits.map(x => `${x.who} ${fmt(x.amt)}`).join('；') };
+  return { myShare, ...splitFields(rows.map(x => ({ who: x.who, amt: Math.round(x.amt) }))) };
 }
+const splitFields = splits => ({ splits, splitWith: splits.length === 1 ? splits[0].who : splits.map(x => `${x.who} ${fmt(x.amt)}`).join('；') });
 function peopleList(list, ctx) {
   return `<div class="list">${list.filter(g => g.open > 0.5).map(g => `<button type="button" class="row" data-act="person" data-n="${esc(g.who)}" data-ctx="${esc(ctx || '')}"><span><span class="t">${esc(g.who)}</span><span class="m"><span>${g.count} 筆</span>${g.open < g.amt - 0.5 ? `<span>已收 ${fmt(g.amt - g.open)}</span>` : ''}</span></span><span class="a">${fmt(g.open)}</span></button>`).join('')}</div>`;
 }
@@ -549,6 +556,8 @@ function tripBudgetHint(t, cat) {
   const parts = [b.budget ? pill('這趟預算', b.left) + (b.perDay != null && b.phase === 'during' ? ` <span class="sub">每天約 ${fmt(Math.round(b.perDay))}</span>` : '') : '', c ? pill(c.cat + '預算', c.left) : ''].filter(Boolean);
   return parts.length ? `<div class="qrow"><span class="qlbl">預算</span><div class="chips" style="align-items:center">${parts.join(' ')}</div></div>` : '';
 }
+// 0.00122699 這種看不出對不對，改說 1 台幣換多少
+const rateText = t => (t.rate && t.rate < 0.05 ? `1 台幣 ≈ ${fmt(1 / t.rate, 1)} ${E.CUR_NAME[t.cur] || t.cur}` : `匯率 ${t.rate}`);
 function tripPanel(t) {
   if (!t) return '';
   const sm = E.tripSummary(S.res.ledger, t); const active = E.tripActive(t, todayISO());
@@ -556,7 +565,8 @@ function tripPanel(t) {
   const max = Math.max(1, ...cats.map(c => Math.abs(c[1])));
   const sym = E.curSym(t.cur);
   return `<section class="panel"><header><h2>✈️ ${esc(t.name || '旅行')}</h2><span style="display:flex;gap:6px;align-items:center">${active ? '<span class="pill ok">旅行中</span>' : t.on ? '<span class="pill mute">已設定</span>' : ''}<button class="btn small" data-act="tripedit" data-id="${esc(t.id)}">設定</button></span></header>
-    <div class="sub">${esc(t.start)} ～ ${esc(t.end)}・匯率 ${t.rate}${active && !t.landedAt ? '・記一筆會自動用' + esc(sym) + '輸入、算進這趟旅行' : ''}</div>
+    <div class="sub">${esc(t.start)} ～ ${esc(t.end)}${t.cur && t.cur !== 'TWD' ? '・' + esc(rateText(t)) : ''}${active && !t.landedAt ? '・記一筆會自動用' + esc(sym) + '輸入、算進這趟旅行' : ''}</div>
+    ${E.tripMates(t).length ? `<div class="sub">${E.tripSize(t)} 個人：${esc(E.matesText(t))}</div>` : ''}
     ${active && todayISO() >= t.end ? (t.landedAt ? `<div class="sub">🛬 ${esc(new Date(t.landedAt).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }))} 已回國，之後記的帳算日常（需要時可在記帳時點「改回算進」）。<button class="linkbtn" data-act="tripunland" data-id="${esc(t.id)}">取消</button></div>` : `<div class="chips"><button type="button" class="chip" data-act="triplanded" data-id="${esc(t.id)}">🛬 我回台灣了（之後記的帳不算進旅行）</button></div>`) : ''}
     ${tripBudgetBlock(t, sm)}
     ${sm.count ? `<div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))"><div class="kpi"><span class="lbl">我負擔</span><span class="val">${fmt(sm.mine)}</span><span class="note">台幣</span></div>${sm.others > 0.5 ? `<div class="kpi"><span class="lbl">幫旅伴先付</span><span class="val">${fmt(sm.others)}</span><span class="note">回國後結清</span></div>` : ''}${sm.cashFx || t.cashStart || sm.borrowedFx ? (() => { const have = (+t.cashStart || 0) + sm.borrowedFx; return `<div class="kpi"><span class="lbl">${have ? esc(t.cashAccount || '現金') + '還剩' : '用掉' + esc(t.cashAccount || '現金')}</span><span class="val">${esc(sym)}${fmt(have ? have - sm.cashFx : sm.cashFx)}</span><span class="note">${have ? `${t.cashStart ? `帶出門 ${esc(sym)}${fmt(t.cashStart)}・` : ''}${sm.borrowedFx ? `借來 ${esc(sym)}${fmt(sm.borrowedFx)}・` : ''}已用 ${esc(sym)}${fmt(sm.cashFx)}` : '含幫旅伴付的'}</span></div>`; })() : ''}</div>
@@ -572,12 +582,14 @@ function sheetTrip(id) {
   const t = (id && E.tripById(S.config, id)) || { name: '', start: todayISO(), end: todayISO(), cur: 'JPY', rate: 0.2041, cashAccount: '日幣現金', on: true };
   const isNew = !id || !E.tripById(S.config, id);
   const n = isNew ? 0 : (E.tripSummary(S.res.ledger, t) || {}).count || 0;
-  openSheet(`<h3>${isNew ? '新增旅行' : '旅行設定'}</h3><div class="sub">旅行期間記一筆會直接輸入外幣、換成台幣，並算進「娛樂與個人享受・旅遊」，不占日常餐費和加菜額度。出發前 120 天內記的帳可以選擇算進這趟（機票、住宿）。</div>
+  openSheet(`<h3>${isNew ? '新增旅行' : '旅行設定'}</h3><div class="sub">旅行期間記一筆會直接輸入外幣、換成台幣，並算進「娛樂與個人享受・旅遊」，不占日常餐費和加菜額度。出發前買的機票、住宿也可以算進來。</div>
     <form class="form" id="tripform" data-id="${esc(isNew ? '' : t.id)}">
       <div class="fields2"><div class="field"><label for="t-name">名稱（地點）</label><input id="t-name" name="name" value="${esc(t.name || '')}" placeholder="例如：大阪"></div><div class="field"><label for="t-cur">幣別</label><select id="t-cur" name="cur">${opt([['JPY', '日幣 JPY'], ['USD', '美金 USD'], ['KRW', '韓元 KRW'], ['EUR', '歐元 EUR'], ['VND', '越南盾 VND'], ['TWD', '台幣（國內旅遊）']], t.cur)}</select></div></div>
       <div class="fields2"><div class="field"><label for="t-start">出發</label><input id="t-start" name="start" type="date" value="${esc(t.start)}"></div><div class="field"><label for="t-end">回國</label><input id="t-end" name="end" type="date" value="${esc(t.end)}"></div></div>
       <div class="fields2"><div class="field"><label for="t-rate">匯率（1 外幣＝幾台幣）</label><input id="t-rate" name="rate" inputmode="decimal" value="${t.rate}"></div><div class="field"><label for="t-cash">外幣現金帳戶</label><input id="t-cash" name="cashAccount" value="${esc(t.cashAccount || '')}"></div></div>
-      <div class="field"><label for="t-cashstart">帶出門的外幣現金（可留空）</label><input id="t-cashstart" name="cashStart" inputmode="numeric" value="${t.cashStart ?? ''}" placeholder="例如 100000，卡片會顯示還剩多少"></div>
+      <div class="sub" id="t-ratehint" style="margin-top:-4px"></div>
+      <div class="field"><label for="t-cashstart">帶出門的外幣現金（可留空）</label><input id="t-cashstart" name="cashStart" inputmode="decimal" value="${t.cashStart ?? ''}" placeholder="卡片會顯示還剩多少；中途再換就打 100000+50000"></div>
+      <div class="field"><label for="t-mates">一起去的人（分帳用，可留空）</label><input id="t-mates" name="mates" value="${esc(E.matesText(t))}" placeholder="例如：我 2、小美 2、阿哲、小華" autocomplete="off"><div class="sub">數字是那邊有幾個人一起算，一個人不用寫。記帳時按「大家平分」就會照人數分好。</div></div>
       <div class="field"><label for="t-budget">這趟預算（台幣，只算我負擔的，可留空）</label><input id="t-budget" name="budget" inputmode="numeric" value="${t.budget ?? ''}" placeholder="例如 120000，含出發前買的機票、住宿"></div>
       <details ${Object.values(t.budgetBy || {}).some(v => +v > 0) ? 'open' : ''}><summary>各類別預算（可只填幾個）</summary><div class="fields2" style="padding-top:6px">${E.TRIP_CATS.map(c => `<div class="field"><label for="t-bb-${esc(c)}">${esc(c)}</label><input id="t-bb-${esc(c)}" name="bb:${esc(c)}" inputmode="numeric" value="${(t.budgetBy || {})[c] ?? ''}"></div>`).join('')}</div></details>
       <div class="field"><label for="t-borrow">跟旅伴借的外幣現金（可留空）</label><input id="t-borrow" name="borrow" value="${esc(E.tripBorrow(t).filter(l => l.cur === t.cur).map(l => `${l.who} ${fmt(l.amt)}`).join('；'))}" placeholder="例如：小美 800000；阿哲 500000" autocomplete="off"><div class="sub">金額用這趟的幣別。會加進外幣現金餘額，也會算成你欠對方的錢，回國後在「跟旅伴結算」一起算。</div></div>
@@ -594,8 +606,15 @@ function sheetTrip(id) {
     const r = +String(rate.value).replace(/,/g, '');
     if (c === 'VND' ? r >= 0.01 : c === 'TWD' ? false : (prev === 'VND' && r > 0 && r < 0.01)) { rate.value = ''; rate.placeholder = c === 'VND' ? '例如 0.0012' : ''; }
     if (c === 'TWD') rate.value = '1';
-    prev = c;
+    prev = c; hint();
   });
+  // 匯率好不好打錯最難發現：直接換算給人看
+  const hint = () => {
+    const c = curSel.value, x = E.tripRate($('#t-rate').value, c), nm = E.CUR_NAME[c] || c, unit = c === 'VND' ? 100000 : c === 'KRW' ? 10000 : c === 'JPY' ? 1000 : 10;
+    $('#t-ratehint').textContent = c === 'TWD' ? '' : !x ? `也可以反過來打 1 台幣換多少${nm}${c === 'VND' ? '（例如 815）' : c === 'JPY' ? '（例如 4.9）' : ''}，或換錢的「台幣/外幣」。`
+      : `${fmt(unit)} ${nm} ≈ NT$ ${fmt(unit * x.rate, 1)}，1 台幣 ≈ ${fmt(1 / x.rate, 2)} ${nm}${x.ok ? '' : '。這個匯率怪怪的，再確認一下'}`;
+  };
+  $('#t-rate').addEventListener('input', hint); hint();
 }
 async function saveTrips(trips, msg) {
   if (!saveConfig({ trips, trip: null })) return false;
@@ -603,10 +622,11 @@ async function saveTrips(trips, msg) {
 }
 async function saveTrip() {
   const form = $('#tripform'); const f = Object.fromEntries(new FormData(form)); const id = form.dataset.id;
-  const rate = +String(f.rate).replace(/,/g, '');
+  const rt = E.tripRate(f.rate, f.cur), rate = rt ? rt.rate : 0, cashStart = String(f.cashStart || '').trim() ? E.fxAmount(f.cashStart, f.cur) : null, party = E.parseMates(f.mates);
   if (!f.start || !f.end || f.end < f.start) { toast('回國日期要在出發之後'); return; }
   if (!(rate > 0) && f.cur !== 'TWD') { toast('匯率要大於 0'); return; }
-  if (f.cur === 'VND' && rate >= 0.01) { toast('越南盾匯率是 1 越南盾＝幾台幣，大約 0.001 左右，再確認一下'); return; }
+  if (!rt.ok) { const e = '1 台幣 ≈ ' + fmt(1 / rate, 4) + ' ' + (E.CUR_NAME[f.cur] || f.cur); if (form.dataset.rateOk !== f.rate) { form.dataset.rateOk = f.rate; toast(`照這個匯率是 ${e}，不太對。確定的話再按一次儲存`); $('#t-rate').focus(); return; } }
+  if (cashStart != null && !(cashStart >= 0)) { toast('帶出門的外幣現金看不懂，再檢查一下'); $('#t-cashstart').focus(); return; }
   const list = E.tripList(S.config).map(x => ({ ...x }));
   const old = list.find(x => x.id === id) || {};
   const others = list.filter(x => x.id !== id);
@@ -620,7 +640,7 @@ async function saveTrip() {
   const borrow = [...keepOther, ...bw.list.map(l => { const o = oldBorrow.find(x => x && E.whoName(x.who) === l.who && +x.amt === l.amt); return o ? { ...o } : { ...l, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate }; })]; // 匯率記下來，之後改匯率不影響欠多少
   const num = v => { const n = E.calcAmount(String(v || '')); return n > 0 ? Math.round(n) : null; };
   const budgetBy = {}; for (const [k, v] of Object.entries(f)) if (k.startsWith('bb:') && num(v)) budgetBy[k.slice(3)] = num(v);
-  const trip = { ...old, id: nid, name: (f.name || '').trim() || '旅行', start: f.start, end: f.end, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate, cashAccount: (f.cashAccount || '').trim() || null, cashStart: +String(f.cashStart || '').replace(/,/g, '') || null, budget: num(f.budget), budgetBy: Object.keys(budgetBy).length ? budgetBy : null, borrow: borrow.length ? borrow : null, on: !!f.on };
+  const trip = { ...old, id: nid, name: (f.name || '').trim() || '旅行', start: f.start, end: f.end, cur: f.cur, rate: f.cur === 'TWD' ? 1 : rate, cashAccount: (f.cashAccount || '').trim() || null, cashStart: cashStart || null, heads: party.heads, mates: party.mates.length ? party.mates : null, budget: num(f.budget), budgetBy: Object.keys(budgetBy).length ? budgetBy : null, borrow: borrow.length ? borrow : null, on: !!f.on };
   await saveTrips([...others, trip].sort((a, b) => a.start.localeCompare(b.start)), old.id ? '旅行設定已儲存' : `已新增「${trip.name}」`);
 }
 function sheetTripRows(id) {
@@ -1095,7 +1115,7 @@ function viewAssets() {
   const debts = S.config.debts || [];
   const hist = Object.values(S.nw).filter(x => x._id <= m).sort((a, b) => a._id.localeCompare(b._id));
   const em = E.emergencyMonths(S.res.ledger, S.nw, S.nw[m] ? m : last || m, S.config.debts || [], todayISO());
-  const cc = E.cashCheck(S.res, S.nw, m, '現金');
+  const cc = E.cashCheck(S.res, S.nw, m, '現金', E.tripList(S.config));
   // 該填快照了（過完的月份還沒填，或這個月剩最後三天）就放最前面，平常放後面
   const today = todayISO(), due = !S.nw[m] && (m < today.slice(0, 7) || +today.slice(8) > E.util.monthDays(m) - 3);
   const pSnap = `<section class="panel"><header><h2>月底快照</h2>${due || S.nw[m] ? '' : '<span class="sub">月底最後幾天再填</span>'}<button class="btn small" data-act="nwfill">帶入建議值</button></header>
@@ -1111,11 +1131,13 @@ function viewAssets() {
       <span>＋ 本月從銀行提領</span><span class="num">${fmt(cc.withdrawn)}</span>
       ${cc.cashIn ? `<span>＋ 朋友還的現金</span><span class="num">${fmt(cc.cashIn)}</span>` : ''}
       ${cc.cashOut ? `<span>− 用現金還旅伴</span><span class="num">${fmt(cc.cashOut)}</span>` : ''}
+      ${cc.swaps.map(x => `<span>− 換成外幣（${esc(x.name)}）<button type="button" class="linkbtn" data-act="cashswap" data-id="${esc(x.id)}">取消</button></span><span class="num">${fmt(x.twd)}</span>`).join('')}
       <span>− 有記到的現金支出（${cc.rows} 筆）</span><span class="num">${fmt(cc.spent)}</span>
       <span>− 本月底錢包現金</span><span class="num">${cc.closing == null ? '未填' : fmt(cc.closing)}</span>
       <b>＝ 沒記到的現金</b><b class="num ${cc.ready && cc.gap > 300 ? 'negv' : ''}">${cc.ready ? fmt(cc.gap) : '—'}</b>
     </div>
     ${!cc.ready ? `<div class="sub">月底數一下錢包，把金額填在快照的「現金」欄並儲存。上個月底和這個月底都有填，就算得出這個月有多少現金沒記到。</div>`
+      : cc.swapHint ? `<div class="sub">「${esc(cc.swapHint.name)}」帶的外幣現金大約是 ${fmt(cc.swapHint.twd)} 台幣。如果是拿錢包的現金去換的，扣掉就對了；那是換錢，不是花掉（旅行中花的會另外算）。</div><div style="display:flex;justify-content:flex-end"><button class="btn small" data-act="cashswap" data-id="${esc(cc.swapHint.id)}" data-m="${m}" data-amt="${cc.swapHint.twd}">是用現金換的</button></div>`
       : cc.gap > 300 ? `<div class="sub">可能是忘了記的小額消費。想不起來的話，可以把差額記成一筆「現金差額」算進消費。</div><div style="display:flex;justify-content:flex-end"><button class="btn small" data-act="cashgap" data-amt="${cc.gap}">把 ${fmt(cc.gap)} 記成現金差額</button></div>`
       : cc.gap < -300 ? '<div class="sub">錢包比預期多：可能有現金收入沒記，或有支出記重複／記錯帳戶。</div>' : '<div class="sub">現金收支對得上 👍</div>'}
   </section>`;
@@ -1373,7 +1395,7 @@ function sheetEditRow(key) {
       <div class="field"><label for="f-sub">次分類</label><input id="f-sub" name="sub" list="sublist" value="${esc(r.sub || '')}"><datalist id="sublist">${subOptions(r.main).map(s => `<option value="${esc(s)}">`).join('')}</datalist></div></div>
       <div class="fields2"><div class="field"><label for="f-share">我負擔金額${r.fx ? '（台幣）' : '（代墊時填）'}</label><input id="f-share" name="myShare" inputmode="decimal" value="${r.share ?? ''}" placeholder="全部是我的就留空"></div></div>
       ${whoEditor('f-who', rowPeople(r))}${r.fx ? (r.fx.cur === 'VND' ? '<div class="sub" style="margin-top:-6px">金額前面加 ₫ 就會用這筆的匯率換成台幣，例如 ₫450000。</div>' : '<div class="sub" style="margin-top:-6px">金額前面加 ¥ 就會用這筆的匯率換成台幣，例如 ¥4500。</div>') : ''}
-      <div class="chips" ${isManual ? 'data-gross-from="f-amt"' : `data-gross="${r.gross ?? r.amount}"`}>${[['1/2', .5], ['1/3', 1 / 3], ['1/4', .25], ['2/4', .5], ['2/3', 2 / 3]].map(([l, f]) => `<button type="button" class="chip" data-act="sharefrac" data-f="${f}">我出 ${l}</button>`).join('')}</div>
+      <div class="chips" ${isManual ? 'data-gross-from="f-amt"' : `data-gross="${r.gross ?? r.amount}"`}>${[['1/2', .5], ['1/3', 1 / 3], ['1/4', .25], ['2/4', .5], ['2/3', 2 / 3]].map(([l, f]) => `<button type="button" class="chip" data-act="sharefrac" data-f="${f}">我出 ${l}</button>`).join('')}${(x => (x && E.tripMates(x).length && !r.paidBy ? `<button type="button" class="chip" data-act="evenall" data-id="${esc(x.id)}">大家平分（${E.tripSize(x)} 人）</button>` : ''))(r.trip && E.tripById(S.config, r.trip))}</div>
       <div class="fields2"><div class="field"><label for="f-ess">必要性</label><select id="f-ess" name="essential">${opt([['', '—'], ['必要', '必要'], ['非必要', '非必要']], r.essential || '')}</select></div>
       <div class="field"><label for="f-fix">固定／變動</label><select id="f-fix" name="fixed">${opt([['', '—'], ['固定', '固定'], ['變動', '變動']], r.fixed || '')}</select></div></div>
     </form>
@@ -2062,19 +2084,22 @@ function quickStats() {
   // 猜分類：看一年內記過的帳；旅行中另外猜旅行類別
   const year = E.util.addDays(todayISO(), -400), past = S.res.app.filter(a => a.type === 'Expense' && a.date >= year && !a.excluded && (a.desc || '').trim());
   const guess = E.catModel(past.filter(a => a.main && !a.trip && E.MAIN_CATS.includes(a.main))), tripGuess = E.catModel(past.filter(a => a.tripCat).map(a => ({ desc: a.desc, date: a.date, main: a.tripCat })));
-  return { templates, tripTpls, mains, accts, byDesc, combos, subN, guess, tripGuess };
+  const tripDesc = new Map(past.filter(a => a.tripCat && E.TRIP_CATS.includes(a.tripCat)).sort((x, y) => x.date.localeCompare(y.date)).map(a => [a.desc.trim(), a.tripCat]));
+  return { templates, tripTpls, mains, accts, byDesc, combos, subN, guess, tripGuess, tripDesc };
 }
 function sheetQuick(pre = {}) {
   Object.keys(Q).forEach(k => delete Q[k]);
   const st = quickStats(); Q.st = st;
   Object.assign(Q, { type: pre.type || 'Expense', main: pre.main || null, sub: pre.prevSub || null, account: pre.account || st.accts[0] || '現金', cardKey: pre.cardKey || null, touched: !!pre.account, picked: !!pre.main, receipt: 'carrier', draft: !pre.cardKey && !pre.einv });
   if (E.RECEIPTS.includes(pre.receipt)) { Q.receipt = pre.receipt; Q.rcptTouched = true; }
-  setQuickTrip(pre.date || todayISO(), !!pre.cardKey);
+  setQuickTrip(pre.date || todayISO(), !!pre.cardKey, pre.desc || '');
+  if (pre.tripId && !Q.trip && Q.tripSoon && Q.tripSoon.id === pre.tripId) { Q.trip = Q.tripSoon; Q.tripOff = false; Q.soonOn = true; } // 草稿：原本選了「算進○○（出發前買的）」
   if (Q.trip && qCur()) { // 旅行中帶入舊帳：同一種外幣就帶外幣金額和類別；台幣的（發票、平常的帳）切回台幣，不要把 140 台幣當成 ¥140
     if (pre.fx && pre.fx.cur === Q.cur) { pre = { ...pre, amount: pre.fx.amt }; Q.tripCat = pre.tripCat || null; }
     else if (pre.cur !== Q.cur && pre.amount != null) Q.cur = 'TWD';
   }
   if (pre.tripCat && Q.trip) Q.tripCat = pre.tripCat;
+  if (Q.trip && Q.trip.id === pre.tripId) { Q.split = pre.split || null; Q.paidBy = pre.paidBy || null; }
   if (pre.einv) Q.invoice = { inv: pre.einv.inv, seller: pre.einv.sellerId, items: pre.einv.items.filter(i => i.amount !== 0).map(i => ({ name: i.name, qty: i.qty, price: i.price })), fromCarrier: true };
   openSheet(`<div class="qhead"><h3>${pre.cardKey ? '補記刷卡' : '記一筆'}</h3><div class="qcam"><button type="button" class="btn small" id="q-rcpt" data-act="qrcpt"></button><label class="btn small" for="q-cam">📷 拍收據</label><label class="btn small" for="q-pick">選照片</label>
       <input id="q-cam" type="file" accept="image/*" capture="environment" hidden><input id="q-pick" type="file" accept="image/*" hidden></div></div>
@@ -2082,7 +2107,7 @@ function sheetQuick(pre = {}) {
     ${pre.cardKey ? '' : '<div class="chips qtpl" id="q-tpl" hidden></div>'}
     <form class="form" id="qform" autocomplete="off">
       <div class="qamt"><button type="button" class="qcur" id="q-cur" data-act="qcur" aria-label="切換幣別">NT$</button><input id="q-amt" name="amount" inputmode="decimal" enterkeyhint="next" placeholder="0" value="${esc(pre.amount ?? '')}" aria-label="金額（可以打算式）" autocomplete="off"></div>
-      <div class="qops">${[['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')'], ['⌫', 'del']].map(([l, v]) => `<button type="button" class="chip" data-act="qop" data-v="${v}" aria-label="${v === 'del' ? '刪一格' : l}">${l}</button>`).join('')}<span id="q-calc" class="num" hidden></span></div>
+      <div class="qops">${[['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')'], ['⌫', 'del']].map(([l, v]) => `<button type="button" class="chip" data-act="qop" data-v="${v}" aria-label="${v === 'del' ? '刪一格' : l}">${l}</button>`).join('')}<button type="button" class="chip" id="q-000" data-act="qop" data-v="000" aria-label="補三個零" hidden>000</button><span id="q-calc" class="num" hidden></span></div>
       <div id="q-fx" class="sub"></div>
       <div class="field"><input id="q-desc" name="desc" list="q-descs" enterkeyhint="done" placeholder="買了什麼（會幫你猜分類）" value="${esc(pre.desc || '')}" aria-label="描述"><datalist id="q-descs">${[...st.byDesc.keys()].slice(-200).reverse().map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
       <div id="q-cats"></div>
@@ -2113,11 +2138,16 @@ function sheetQuick(pre = {}) {
 }
 // 還沒自己選過分類的話，照描述先幫忙選好（畫面標「猜的」）。回傳有沒有變
 function guessFromDesc() {
-  if (Q.picked || Q.type !== 'Expense' || !Q.st) return false;
-  const d = ($('#q-desc') || {}).value || '', was = [Q.main, Q.sub, Q.tripCat].join('|');
-  if (tripOn()) { const g = E.guessCat(Q.st.tripGuess, d, todayISO()); Q.tripCat = g ? g.main : null; Q.guessed = !!g; }
+  const d = ($('#q-desc') || {}).value || '', date = ($('#q-date') || {}).value || todayISO(), soon0 = Q.tripSoon;
+  if (!Q.trip && !Q.cardKey) Q.tripSoon = E.tripSoonFor(S.config, date, d); // 很早就買的機票、訂房：看描述決定要不要問
+  const asked = (soon0 && soon0.id) !== (Q.tripSoon && Q.tripSoon.id);
+  if (Q.picked || Q.type !== 'Expense' || !Q.st) return asked;
+  const was = [Q.main, Q.sub, Q.tripCat].join('|');
+  if (tripOn()) { // 一模一樣的描述照上次 → 一看就知道的字 → 跟以前記過的比
+    const same = Q.st.tripDesc.get(d.trim()), hint = same || E.tripCatHint(d), g = hint ? null : E.guessCat(Q.st.tripGuess, d, todayISO()); Q.tripCat = hint || (g ? g.main : null); Q.guessed = !!Q.tripCat;
+  }
   else { const g = E.guessCat(Q.st.guess, d, todayISO()); Q.main = g ? g.main : null; Q.sub = g ? g.sub : null; Q.guessed = !!g; }
-  return [Q.main, Q.sub, Q.tripCat].join('|') !== was;
+  return asked || [Q.main, Q.sub, Q.tripCat].join('|') !== was;
 }
 // 日期：今天、昨天、前天直接點，其他才開日曆
 const dayBefore = n => E.util.addDays(todayISO(), -n);
@@ -2139,7 +2169,7 @@ function saveDraft() {
     const f = $('#qform'); if (!f || !Q.draft) return;
     const v = id => ($(id) || {}).value || '', who = [...document.querySelectorAll('#q-who .whorow')].map(r => ({ n: r.querySelector('.who-n').value, a: r.querySelector('.who-a').value })).filter(w => w.n || w.a);
     if (!v('#q-amt') && !v('#q-desc')) { clearDraft(); return; }
-    try { localStorage.setItem(DRAFT, JSON.stringify({ at: Date.now(), amount: v('#q-amt'), cur: Q.cur || 'TWD', desc: v('#q-desc'), date: v('#q-date'), type: Q.type, main: Q.picked ? Q.main : null, prevSub: Q.picked ? Q.sub : null, tripCat: Q.tripCat || null, account: Q.touched ? Q.account : null, receipt: Q.rcptTouched ? Q.receipt : null, share: v('#m-share') || null, who })); } catch (e) { /* 存不了就算了 */ }
+    try { localStorage.setItem(DRAFT, JSON.stringify({ at: Date.now(), amount: v('#q-amt'), cur: Q.cur || 'TWD', desc: v('#q-desc'), date: v('#q-date'), type: Q.type, main: Q.picked ? Q.main : null, prevSub: Q.picked ? Q.sub : null, tripCat: Q.tripCat || null, tripId: Q.trip ? Q.trip.id : null, split: Q.split || null, paidBy: Q.paidBy || null, account: Q.touched ? Q.account : null, receipt: Q.rcptTouched ? Q.receipt : null, share: v('#m-share') || null, who })); } catch (e) { /* 存不了就算了 */ }
   }, 200);
 }
 function clearDraft() { clearTimeout(draftT); try { localStorage.removeItem(DRAFT); } catch (e) { /* 同上 */ } }
@@ -2181,12 +2211,53 @@ function resumeDraft(file) {
   sheetQuick(d); toast(file ? '剛才記到一半的還在，照片幫你附上了' : '剛才記到一半的還在，接著記就好'); if (file) handleQuickPhoto(file); return true;
 }
 // ---------------------------------------------------------------- 旅行模式（記帳時用外幣、算進旅遊）
-function setQuickTrip(date, isCard) {
+function tripAccount(t) {
+  const last = S.manual.filter(m => m.trip === t.id && m.date >= t.start && !m.paidBy && m.account && (m.txType || 'Expense') === 'Expense').sort((a, b) => String(a.createdAt || a.date).localeCompare(String(b.createdAt || b.date))).pop();
+  return last ? last.account : t.cashStart && t.cashAccount || null;
+}
+// 分給誰：點旅伴加進來；那邊有兩個人的，再點一次變一個人，再點就拿掉。Q.split＝{ me: 我這邊幾個人, by: { 名字: 人數 } }，null＝都是我的
+const splitNow = () => Q.split || { me: +(Q.trip && Q.trip.heads) || 1, by: {} };
+const splitOn = () => { const s = splitNow(); return !!(tripOn() && Q.type === 'Expense' && (Object.keys(s.by).length || !s.me)); };
+const splitPeople = () => Object.entries(splitNow().by).map(([who, n]) => ({ who, n }));
+function splitRow() {
+  const t = Q.trip, mates = E.tripMates(t), s = splitNow(), full = +t.heads || 1;
+  if (!mates.length) return ''; // 還沒填旅伴：「誰付的」那一行有「＋ 旅伴分帳」
+  const all = s.me === full && mates.every(x => s.by[x.who] === x.n), lab = (nm, n, max) => nm + (max > 1 ? ` ${n || max} 人` : '');
+  return qRow('分給誰', chipBtn('qsplit', '__all', all, `大家平分（${E.tripSize(t)} 人）`) + chipBtn('qsplit', '__me', s.me > 0, lab('我', s.me, full)) + mates.map(x => chipBtn('qsplit', x.who, s.by[x.who] > 0, lab(x.who, s.by[x.who], x.n))).join(''))
+    + `<div class="sub" id="q-splitsum">${splitSum()}</div>`;
+}
+function splitSum() {
+  if (!splitOn()) return Q.paidBy ? `現在整筆都算你的份，會記成你欠 ${esc(Q.paidBy)}。有一起分的人就點一下。` : '';
+  const s = splitNow(), a = amtOf$('#q-amt'), cur = qCur(), r = cur ? +Q.trip.rate : 1, x = E.headSplit(Math.round(a * r), s.me, splitPeople());
+  if (!x) return '至少點一個人'; if (!a) return `分成 ${x.heads} 份，打好金額就會算`;
+  const fx = n => (cur ? `${esc(E.curSym(cur))}${fmt(a * n / x.heads, E.ZERO_DEC.includes(cur) ? 0 : 2)}（NT$ ${fmt(Math.round(a * r * n / x.heads))}）` : `NT$ ${fmt(Math.round(a * n / x.heads))}`);
+  return `每人 ${fx(1)}${s.me > 1 ? `，你這邊 ${fx(s.me)}` : s.me ? '' : '，沒有你的份'}。${Q.paidBy ? (s.me ? `記成你欠 ${esc(Q.paidBy)}。` : '') : `其他人要給你 NT$ ${fmt(x.people.reduce((n, p) => n + p.amt, 0))}。`} <button type="button" class="linkbtn" data-act="qsplit" data-v="__edit">金額不一樣，自己填</button>`;
+}
+function tapSplit(v) {
+  const t = Q.trip, full = +t.heads || 1, s = splitNow(), mates = E.tripMates(t);
+  if (v === '__set') {
+    const p = E.parseMates(prompt('一起去的有誰？數字是那邊有幾個人一起算，一個人不用寫。\n例如：我 2、小美 2、阿哲、小華') || ''); if (!p.mates.length) return;
+    if (!saveConfig({ trips: E.tripList(S.config).map(x => (x.id === t.id ? { ...x, heads: p.heads, mates: p.mates } : x)), trip: null })) return;
+    Object.assign(t, p); Q.split = null; ensureWhoList();
+  } else if (v === '__all') { const by = Object.fromEntries(mates.map(x => [x.who, x.n])), on = s.me === full && mates.every(x => s.by[x.who] === x.n); Q.split = on ? null : { me: full, by }; }
+  else if (v === '__me') Q.split = { me: s.me > 0 ? s.me - 1 : full, by: s.by };
+  else if (v === '__edit') { // 帶到下面自己改金額
+    const a = amtOf$('#q-amt'), h = s.me + splitPeople().reduce((n, x) => n + x.n, 0), part = n => (a ? Math.round(a * n / h) : '');
+    $('#m-share').value = part(s.me); $('#q-who').innerHTML = splitPeople().map(x => whoRow(x.who, part(x.n))).join('') || whoRow(); Q.split = null; $('#q-more').open = true;
+  } else { const max = (mates.find(x => x.who === v) || {}).n || 1, n = s.by[v] || 0, by = { ...s.by }; if (n === 0) by[v] = max; else if (n > 1) by[v] = n - 1; else delete by[v]; Q.split = { me: s.me, by }; }
+  if (splitOn()) { $('#m-share').value = ''; $('#q-who').innerHTML = whoRow(); $('#q-more').open = false; } // 跟下面自己填的只能用一種
+  renderQuickCats(); saveDraft();
+}
+function setQuickTrip(date, isCard, desc = ($('#q-desc') || {}).value) {
   const t = isCard ? null : E.tripForDate(S.config, date);
-  Q.tripSoon = !isCard && !t ? E.tripSoonFor(S.config, date) : null; // 出發前買的也能算進這趟
+  Q.tripSoon = !isCard && !t ? E.tripSoonFor(S.config, date, desc) : null; // 出發前買的也能算進這趟
   const on = !!t;
-  if (on && !Q.trip) { Q.trip = t; Q.cur = t.cur || 'JPY'; Q.tripOff = false; if (!Q.touched && t.cashAccount) Q.account = Q.account; }
-  if (!on && !(Q.trip && Q.tripSoon && Q.trip.id === Q.tripSoon.id)) { Q.trip = null; Q.cur = 'TWD'; }
+  if (on && !Q.trip) { Q.trip = t; Q.cur = t.cur || 'JPY'; Q.tripOff = false; Q.split = null; if (!Q.touched) Q.account = tripAccount(t) || Q.account; }
+  if (on) Q.soonOn = false;
+  if (!on && !(Q.soonOn && Q.trip && Q.tripSoon && Q.trip.id === Q.tripSoon.id)) { // 自己選「算進○○（出發前買的）」的才留著
+    if (Q.trip && !Q.touched) Q.account = Q.st.accts[0] || '現金';
+    Object.assign(Q, { trip: null, cur: 'TWD', split: null });
+  }
   // 已按「我回台灣了」：之後記的同一天（或之後）預設不算旅行，但保留「改回算進」
   if (on && t.landedAt && date >= E.util.localDate(t.landedAt) && Date.now() >= Date.parse(t.landedAt)) { Q.trip = t; Q.tripOff = true; Q.cur = 'TWD'; }
   renderFx();
@@ -2201,15 +2272,18 @@ function renderFx() {
   const amt = amtOf$('#q-amt');
   const raw = ($('#q-amt') || {}).value || '', calcBox = $('#q-calc');
   if (calcBox) { const v = qCalc(raw); calcBox.textContent = E.isFormula(raw) ? (isNaN(v) ? '算式看不懂，再檢查一下' : '= ' + fmt(v)) : ''; calcBox.hidden = !E.isFormula(raw); }
-  box.textContent = foreign ? (amt ? `≈ NT$ ${fmt(Math.round(amt * Q.trip.rate))}（匯率 ${Q.trip.rate}）${Q.cur === 'VND' && amt < 1000 ? '・越南盾不到 1,000，確定沒少打 0？' : ''}` : `輸入${E.CUR_NAME[Q.cur] || Q.cur}金額，匯率 ${Q.trip.rate}${E.ZERO_DEC.includes(Q.cur) ? '（450.000 會當成 450,000）' : ''}`) : '';
-  box.hidden = !foreign;
+  box.textContent = foreign ? (amt ? `≈ NT$ ${fmt(Math.round(amt * Q.trip.rate))}（${rateText(Q.trip)}）${Q.cur === 'VND' && amt < 1000 ? '・越南盾不到 1,000，確定沒少打 0？' : ''}` : `輸入${E.CUR_NAME[Q.cur] || Q.cur}金額，${rateText(Q.trip)}${E.ZERO_DEC.includes(Q.cur) ? '（450.000 會當成 450,000）' : ''}`) : '';
+  box.hidden = !foreign; const zeros = ['VND', 'KRW'].includes(qCur()); $('#q-000').hidden = !zeros; // 零很多的幣別：括號讓位給「000」
+  document.querySelectorAll('.qops [data-v="("], .qops [data-v=")"]').forEach(b => { b.hidden = zeros; });
+  const sum = $('#q-splitsum'); if (sum) sum.innerHTML = splitSum();
   const sl = document.querySelector('label[for="m-share"]'); if (sl) sl.textContent = foreign ? `我負擔金額（${Q.cur}）` : '我負擔金額';
 }
 const quickBudget = () => { const h = budgetHint(); return h ? qRow('預算', h) : ''; };
 const chipBtn = (act, v, on, label) => `<button type="button" class="chip" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${esc(label ?? v)}</button>`;
 const qRow = (label, chips, note) => `<div class="qrow"><span class="qlbl">${esc(label)}${note ? `<i>${esc(note)}</i>` : ''}</span><div class="chips">${chips}</div></div>`;
 function renderQuickCats() {
-  const st = Q.st, box = $('#q-cats'); if (!box) return;
+  const st = Q.st, box = $('#q-cats'), more = $('#q-more'); if (!box) return;
+  more.hidden = false;
   const accts = [...new Set([Q.account, ...(tripOn() && Q.trip.cashAccount ? [Q.trip.cashAccount] : []), ...st.accts])].filter(Boolean).slice(0, 6);
   const acctRow = qRow('帳戶', accts.map(m => chipBtn('qacct', m, Q.account === m)).join('') + chipBtn('qacct', '__other', false, '其他…'));
   $('#q-type').innerHTML = Q.cardKey ? '' : qRow('類型', chipBtn('qtype', 'Expense', Q.type === 'Expense', '支出') + chipBtn('qtype', 'Income', Q.type === 'Income', tripOn() ? '收入／退稅' : '收入'));
@@ -2221,11 +2295,12 @@ function renderQuickCats() {
     return;
   }
   if (tripOn()) {
-    const mates = [...new Set([...(Q.paidBy ? [Q.paidBy] : []), ...(S.res.payables || []).map(p => p.who), ...E.whoNames(S.res.receivables)])].filter(n => n && n !== ME).slice(0, 5);
+    const own = E.tripMates(Q.trip).map(x => x.who), mates = [...new Set([...own, ...(Q.paidBy ? [Q.paidBy] : []), ...(own.length ? [] : [...(S.res.payables || []).map(p => p.who), ...E.whoNames(S.res.receivables)])])].filter(n => n && n !== ME).slice(0, Math.max(6, own.length + 1));
     box.innerHTML = `${qRow(Q.trip.name || '旅行', E.TRIP_CATS.map(c => chipBtn('qtcat', c, Q.tripCat === c)).join('') + '<button type="button" class="chip" data-act="qtoff">不算這趟旅行…</button>', guessed)}${tripBudgetHint(Q.trip, Q.tripCat)}
-    ${qRow('誰付的', chipBtn('qpaid', '', !Q.paidBy, '我') + mates.map(n => chipBtn('qpaid', n, Q.paidBy === n)).join('') + chipBtn('qpaid', '__other', false, '其他人…'))}
-    ${Q.paidBy ? `<div class="sub">${esc(Q.paidBy)} 先付的：金額打整張單，再到下面「代墊／分攤」填我負擔金額或按「我出 1/4」；沒填就當整筆都是你的份。只會記你那份，算成你欠 ${esc(Q.paidBy)}。</div>` : acctRow}`;
-    return;
+    ${qRow('誰付的', chipBtn('qpaid', '', !Q.paidBy, '我') + mates.map(n => chipBtn('qpaid', n, Q.paidBy === n)).join('') + chipBtn('qpaid', '__other', false, '其他…') + (own.length ? '' : chipBtn('qsplit', '__set', false, '＋ 旅伴分帳')))}
+    ${splitRow()}
+    ${Q.paidBy ? `<div class="sub">${esc(Q.paidBy)} 先付的：金額打整張單，只會記你那份。</div>` : acctRow}`;
+    more.hidden = splitOn(); return;
   }
   // 還沒選：常用組合＋全部主分類；選好之後只留選到的，要換再點「換分類」
   const open = !Q.main || Q.catOpen, combos = st.combos || [];
@@ -2269,8 +2344,10 @@ function saveQuick(again) {
   const foreign = Q.trip && Q.cur && Q.cur !== 'TWD' ? { cur: Q.cur, amt: amount, rate: +Q.trip.rate } : null;
   const twd = foreign ? Math.round(amount * foreign.rate) : amount;
   if (foreign && share != null) share = Math.round(share * foreign.rate);
+  const sp = trip && splitOn() ? E.headSplit(twd, splitNow().me, splitPeople()) : null;
+  if (trip && splitOn()) { if (!sp) { toast('分給誰至少點一個人'); return; } share = sp.mine; }
   const paidBy = trip && Q.type === 'Expense' && Q.paidBy || null;
-  const who = paidBy ? { myShare: share, splits: null, splitWith: null } : readWho($('#q-who'), twd, share, foreign && foreign.rate, foreign ? v => Math.round(v * foreign.rate) : null, foreign && foreign.cur);
+  const who = paidBy ? { myShare: share, splits: null, splitWith: null } : sp ? { myShare: sp.mine, ...splitFields(sp.people) } : readWho($('#q-who'), twd, share, foreign && foreign.rate, foreign ? v => Math.round(v * foreign.rate) : null, foreign && foreign.cur);
   if (who.err) { toast(who.err); return; }
   share = who.myShare;
   const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -2298,7 +2375,7 @@ function saveQuick(again) {
   toast(paidBy ? `已記下 ${body.desc || body.tripCat}：${paidBy} 先付，你那份 NT$ ${fmt(body.amount)}` : `已記下 ${body.desc || body.tripCat || body.main} ${foreign ? fmt(amount) + ' ' + foreign.cur + ' ≈ NT$ ' + fmt(twd) : fmt(amount)}${body.photos ? '（含照片）' : ''}`, again || more ? null : { label: '修改', act: 'editrow', key: 'M|' + id });
   if (more) nextShared();
   else if (again) { $('#q-amt').value = ''; $('#q-desc').value = ''; $('#m-share').value = ''; $('#q-who').innerHTML = whoRow(); $('#q-more').open = false; // 分攤也要清掉，不然會帶到下一筆
-    Q.main = Q.type === 'Income' ? '收入' : null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null, paidBy: null, picked: false, guessed: false, catOpen: false }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
+    Q.main = Q.type === 'Income' ? '收入' : null; Q.sub = null; Object.assign(Q, { photo: null, invoice: null, sellerHit: null, dupOk: false, sameOk: false, receipt: 'carrier', rcptTouched: false, tripCat: null, paidBy: null, split: null, picked: false, guessed: false, catOpen: false }); renderFx(); renderPhotoBox(); renderQuickCats(); renderReceiptBtn(); $('#q-amt').focus(); }
   else closeSheet();
 }
 
@@ -2359,11 +2436,13 @@ document.addEventListener('click', async e => {
   else if (a === 'qtype') { Q.type = d.v; Q.sub = d.v === 'Income' && tripOn() ? '退稅退款' : null; if (d.v === 'Income') Q.main = '收入'; else { Q.main = null; Q.picked = false; guessFromDesc(); } renderQuickCats(); renderReceiptBtn(); saveDraft(); }
   else if (a === 'qrcpt') { const R = E.RECEIPTS; Q.receipt = R[(R.indexOf(Q.receipt) + 1) % R.length]; Q.rcptTouched = true; renderReceiptBtn(); toast(RECEIPT_TIP[Q.receipt]); }
   else if (a === 'qsave') saveQuick(d.again === '1');
+  else if (a === 'qsplit') tapSplit(d.v);
   else if (a === 'phototo') photoTo(d.id);
   else if (a === 'shareskip') { clearDraft(); nextShared(); }
   else if (a === 'qop') {
     const inp = $('#q-amt'); if (!inp) return;
     if (d.v === 'del') inp.value = inp.value.slice(0, -1);
+    else if (d.v === '000') { const n = /[\d.]+$/.exec(inp.value); if (n) inp.value += /\./.test(n[0]) ? '.000' : '000'; } // 450.000 再補要變 450.000.000
     else { const v = inp.value; inp.value = /[+\-*/]$/.test(v) && /[+\-*/]/.test(d.v) ? v.slice(0, -1) + d.v : v + d.v; }
     inp.dispatchEvent(new Event('input')); inp.focus({ preventScroll: true });
   }
@@ -2373,7 +2452,7 @@ document.addEventListener('click', async e => {
     let v = d.v; if (v === '__other') { v = E.whoName(prompt('誰先付的？（名字）') || ''); if (!v) return; }
     Q.paidBy = v && v !== ME ? v : null; renderQuickCats(); renderReceiptBtn();
   }
-  else if (a === 'qtripsoon') { if (Q.tripSoon) { Q.trip = Q.tripSoon; Q.tripOff = false; Q.cur = 'TWD'; Q.picked = false; guessFromDesc(); renderFx(); renderQuickCats(); renderReceiptBtn(); } }
+  else if (a === 'qtripsoon') { if (Q.tripSoon) { Q.trip = Q.tripSoon; Q.soonOn = true; Q.tripOff = false; Q.cur = 'TWD'; Q.picked = false; guessFromDesc(); renderFx(); renderQuickCats(); renderReceiptBtn(); } }
   else if (a === 'qtoff') { Q.tripOff = !Q.tripOff; Q.picked = false; guessFromDesc(); renderQuickCats(); renderReceiptBtn(); }
   else if (a === 'triplanded' || a === 'tripunland') {
     if (a === 'triplanded' && !confirmTwice(t, '再按一次：之後記的帳不算進旅行')) return;
@@ -2434,6 +2513,11 @@ document.addEventListener('click', async e => {
     const gross = from === 'q-amt' ? amtOf$('#q-amt') : from ? E.calcAmount(($('#' + from) || {}).value) || 0 : +box.dataset.gross;
     const cents = from === 'q-amt' && qCur() && !E.ZERO_DEC.includes(qCur()) ? 100 : 1;
     const inp = $('#f-share') || $('#m-share'); if (inp && gross) inp.value = Math.round(gross * +d.f * cents) / cents;
+  }
+  else if (a === 'evenall') { // 編輯旅行的帳：照這趟的旅伴人數分好
+    const trip = E.tripById(S.config, d.id), box = t.closest('.chips'), from = box.dataset.grossFrom, gross = from ? E.calcAmount(($('#' + from) || {}).value) || 0 : +box.dataset.gross;
+    const x = gross > 0 && trip ? E.headSplit(gross, +trip.heads || 1, E.tripMates(trip)) : null; if (!x) { toast('先填總金額'); return; }
+    $('#f-share').value = x.mine; $('#f-who').innerHTML = x.people.map(p => whoRow(p.who, p.amt)).join('');
   }
   else if (a === 'settle') sheetSettle(d.key, d.w || null);
   else if (a === 'person') sheetPerson(d.n, d.ctx || null);
@@ -2538,6 +2622,9 @@ document.addEventListener('click', async e => {
     if (used && !t.dataset.confirm) { t.dataset.confirm = '1'; toast('已有紀錄用這個細項，再按一次 ✕ 仍會刪除（舊紀錄保留原本的細項名稱）'); return; }
     const dm = (S.config.detailMap || []).filter(x => !(x.custom && x.main === d.main && x.sub === d.sub));
     if (saveConfig({ detailMap: dm })) toast('已刪除');
+  }
+  else if (a === 'cashswap') { // 換外幣的錢：記在那趟旅行，再按一次「取消」拿掉
+    const trips = E.tripList(S.config).map(x => (x.id === d.id ? { ...x, cashPaid: d.m ? { month: d.m, twd: +d.amt } : null } : x)); if (saveConfig({ trips, trip: null })) toast(d.m ? '已從錢包扣掉換外幣的錢' : '已取消');
   }
   else if (a === 'cashgap') {
     const m = S.month; const last = new Date(+m.slice(0, 4), +m.slice(5), 0).getDate();

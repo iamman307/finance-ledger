@@ -634,4 +634,23 @@ console.log('einvoice & health ok');
   assert.deepStrictEqual(p('假午餐 120').slice(0, 2), [120, '假午餐']); assert.deepStrictEqual(p('250 假計程車').slice(0, 2), [250, '假計程車']); assert.strictEqual(p('02/30 消費 NT$10，05/12')[2], '2030-05-12', '不存在的日期跳過');
 }
 console.log('share text ok');
+{ // 旅伴人數平分、匯率、旅行類別、很早就買的機票、換外幣不算花掉
+  assert.deepStrictEqual(E.parseMates('我 2、小美 2，阿哲；小華x2人, Max'), { heads: 2, mates: [{ who: '小美', n: 2 }, { who: '阿哲', n: 1 }, { who: '小華', n: 2 }, { who: 'Max', n: 1 }] });
+  assert.deepStrictEqual(E.parseMates(''), { heads: 1, mates: [] }); assert.deepStrictEqual(E.parseMates('小美、小美 3').mates, [{ who: '小美', n: 3 }], '重複的名字只留一個');
+  const trip = { ...E.parseMates('我 2、小美 2、阿哲、小華') }; assert.strictEqual(E.matesText(trip), '我 2、小美 2、阿哲、小華'); assert.strictEqual(E.tripSize(trip), 6); assert.strictEqual(E.matesText({}), ''); assert.strictEqual(E.tripSize(null), 1);
+  for (const [total, me, mates] of [[1000, 2, trip.mates], [100, 1, trip.mates], [2209, 2, trip.mates], [1, 1, trip.mates], [100, 0, trip.mates]]) { const x = E.headSplit(total, me, mates); assert.strictEqual(x.mine + x.people.reduce((a, p) => a + p.amt, 0), total, `${total} 分完要剛好`); if (!me) assert.strictEqual(x.mine, 0); }
+  assert.deepStrictEqual(E.headSplit(1000, 2, trip.mates).people.map(p => p.amt), [333, 167, 167]); assert.strictEqual(E.headSplit(1125, 2, trip.mates).mine, 375, '我的份剛好整數就不要被別人的零頭影響');
+  assert.deepStrictEqual([E.headSplit(99.5, 1, [{ who: 'a', n: 1 }]).mine, E.headSplit(99.5, 1, [{ who: 'a', n: 1 }]).people[0].amt], [50.5, 49], '有小數也要剛好分完'); assert.strictEqual(E.headSplit(100, 0, []), null);
+  const rate = (t, c) => { const x = E.tripRate(t, c); return x && [x.rate, x.ok]; };
+  assert.deepStrictEqual(rate('0.00123', 'VND'), [0.00123, true]); assert.deepStrictEqual(rate('815', 'VND'), [0.00122699, true], '1 台幣換 815 盾'); assert.deepStrictEqual(rate('6,150/5,000,000', 'VND'), [0.00123, true]); assert.deepStrictEqual(rate('４.９', 'JPY'), [0.204082, true]); assert.deepStrictEqual(rate('32.1', 'USD'), [32.1, true]);
+  assert.strictEqual(rate('12', 'VND')[1], false, '怎麼看都不對的要提醒'); assert.strictEqual(E.tripRate('abc', 'VND'), null); assert.strictEqual(E.tripRate('0', 'JPY'), null); assert.deepStrictEqual(rate('', 'TWD'), [1, true]);
+  for (const [d, c] of [['機票', '交通'], ['Grab 去機場', '交通'], ['飯店', '住宿'], ['飯店早餐', '餐飲'], ['越南河粉', '餐飲'], ['樂園門票', '門票娛樂'], ['按摩', '門票娛樂'], ['手工燈籠', '購物'], ['防曬', '藥妝'], ['eSIM', '其他'], ['小費', '其他'], ['假的東西', null]]) assert.strictEqual(E.tripCatHint(d), c, d);
+  const far = { trips: [{ id: 'v', name: '河內', on: true, start: '2030-12-01', end: '2030-12-06' }] };
+  assert.strictEqual(E.tripSoonFor(far, '2030-05-01', '假午餐'), null); assert.strictEqual(E.tripSoonFor(far, '2030-05-01', '機票').id, 'v'); assert.strictEqual(E.tripSoonFor(far, '2030-05-01', '河內訂金').id, 'v'); assert.strictEqual(E.tripSoonFor(far, '2029-10-01', '機票'), null, '一年以前的不問'); assert.strictEqual(E.tripSoonFor(far, '2030-10-01').id, 'v');
+  const res = { bank: [{ date: '2030-11-05', dup: 0, bankType: 'CashWithdrawal', amount: -10000 }], ledger: [], receivables: [], payables: [] }, nw = { '2030-10': { 現金: 1000 }, '2030-11': { 現金: 4800 } }, tr = { ...far.trips[0], cur: 'VND', rate: 0.00123, cashStart: 5000000 };
+  let cc = E.cashCheck(res, nw, '2030-11', '現金', [tr]); assert.deepStrictEqual([cc.gap, cc.swapHint], [6200, { id: 'v', name: '河內', twd: 6150 }], '差的錢剛好是換外幣的');
+  cc = E.cashCheck(res, nw, '2030-11', '現金', [{ ...tr, cashPaid: { month: '2030-11', twd: 6150 } }]); assert.deepStrictEqual([cc.gap, cc.swapHint, cc.swaps.length], [50, null, 1]);
+  assert.strictEqual(E.cashCheck(res, nw, '2030-11', '現金', [{ ...tr, start: '2031-06-01', end: '2031-06-05' }]).swapHint, null, '半年後的旅行不相干'); assert.strictEqual(E.cashCheck(res, nw, '2030-11', '現金').gap, 6200);
+}
+console.log('trip party ok');
 console.log('settle & fixed ok');
