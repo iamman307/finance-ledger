@@ -264,5 +264,25 @@ const flushNow = async s => { clearTimeout(s.timer); await s.flush(); };
     assert.deepStrictEqual(puts, ['photos/a.jpg', 'photos/b.jpg']); assert.strictEqual(await s.pendingPhotos(), 1, '傳不上去的那張留著下次再試');
     delete globalThis.indexedDB;
   }
+  // ---- putText：直接寫一個檔（Stock Claude 備份）
+  {
+    const gh = (init, opt = {}) => { const g = { file: init, puts: [], gets: 0, conflicts: opt.conflicts || 0 };
+      globalThis.fetch = async (url, o = {}) => {
+        if (opt.offline) throw new TypeError('Failed to fetch');
+        const json = (status, b) => ({ ok: status < 400, status, statusText: String(status), json: async () => b });
+        if ((o.method || 'GET') === 'GET') { g.gets++; return g.file == null ? json(404, {}) : json(200, { path: 'backup/x.json', sha: 'sha' + g.gets, size: g.file.length, content: b64(g.file), encoding: 'base64' }); }
+        const b = JSON.parse(o.body); if (g.conflicts-- > 0) return json(409, { message: 'conflict' });
+        g.puts.push(b); g.file = Buffer.from(b.content, 'base64').toString('utf8'); return json(200, { content: { sha: 'n' } });
+      }; return g; };
+    const S = () => new GitStore({ owner: 'o', repo: 'r', token: 't' }), put = (keep) => S().putText('backup/x.json', '新', 'm', keep);
+    mem.clear(); let g = gh(null); assert.strictEqual(await put(), 'saved'); assert.strictEqual(g.puts[0].sha, undefined, '第一次新增不帶 sha'); assert.strictEqual(g.file, '新');
+    g = gh('新'); assert.strictEqual(await put(), 'same'); assert.strictEqual(g.puts.length, 0, '一樣就不寫');
+    g = gh('舊'); assert.strictEqual(await put(), 'saved'); assert.strictEqual(g.puts[0].sha, 'sha1');
+    g = gh('舊', { conflicts: 1 }); assert.strictEqual(await put(), 'saved'); assert.strictEqual(g.puts[0].sha, 'sha2', '撞到就重讀 sha 再試');
+    g = gh('舊', { conflicts: 9 }); await assert.rejects(put(), e => e.code === 'conflict'); assert.strictEqual(g.gets, 3);
+    g = gh('舊'); assert.strictEqual(await put(old => old === '舊'), 'kept'); assert.strictEqual(g.puts.length, 0);
+    gh(null, { offline: true }); await assert.rejects(put(), TypeError);
+    gh(null); const s = S(); await s.putText('backup/x.json', '新', 'm'); assert.ok(![...s.docs.keys()].some(k => k.includes('backup')) && ![...mem.keys()].some(k => k.startsWith('fin.c.')), '不進 docs、不佔快取');
+  }
   console.log('store tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -15,6 +15,7 @@
 state.json          設定、分類規則、手動修改、手動紀錄、月底快照
 raw/YYYY-MM.json    匯入後的原始明細（每月一檔）
 raw/invest.json     投資快照
+backup/stock-claude.json Stock Claude 整份紀錄的備份（有改動才存，可直接匯入；啟動時不下載）
 photos/YYYY-MM/*.jpg 收據照片（記一筆拍照時先存在裝置的 IndexedDB，有網路就上傳）
 （載具發票 CSV 匯入後存在 raw/YYYY-MM.json，id 開頭 einvoice.）
 ```

@@ -93,12 +93,12 @@ async function boot() {
   store.collection('ovr').onSnapshot(s => { S.ovr = docs(s); S.loaded.ovr = true; changed(); });
   store.collection('manual').onSnapshot(s => { S.manual = docs(s); S.loaded.manual = true; changed(); });
   store.collection('nw').onSnapshot(s => { S.nw = Object.fromEntries(docs(s).map(d => [d._id, d])); S.loaded.nw = true; changed(); });
-  setTimeout(() => syncStockLedger(false), 1500);
+  setTimeout(() => syncStocks(false), 1500);
   const sync = () => store.retry().catch(() => {}).then(() => store.refresh());
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') { if (S.reloadWait && canReload()) location.reload(); return; }
     if (S.day && S.day !== todayISO()) { if (!$('#sheet-root .sheet')) S.month = null; changed(); } // 隔天再打開：回到這個月，「今天」的數字也要換
-    sync(); syncStockLedger(false);
+    sync(); syncStocks(false);
   });
   window.addEventListener('online', sync);
   setInterval(() => { if (document.visibilityState !== 'visible') return; if (S.day && S.day !== todayISO()) changed(); sync(); }, 90000);
@@ -945,7 +945,7 @@ function viewAssets() {
         <div class="sub">${mLabel(m)}帳單分期合計 ${fmt(due)}・未扣本金 ${fmt(bal)}。消費當月已全額算進花費，之後每期扣款不重複算；第 1 期算在消費隔月的帳單，實際以帳單為準。</div>`; })()}
   </section>
   <section class="panel"><header><h2>投資部位</h2>${stockLedgerLocal() ? '<button class="btn small" data-act="stocksync">從投資總帳同步</button>' : ''}</header>
-    <div class="sub">${inv ? `來源：${esc(inv.file)}・行情 ${esc(String(inv.asOf || '').slice(0, 10))}${inv.syncedAt ? '・同步於 ' + esc(inv.syncedAt.slice(0, 16).replace('T', ' ')) : ''}` : '尚未匯入'}${stockLedgerLocal() ? '' : '<br>這台裝置的瀏覽器沒有投資總帳資料；請在有用投資總帳（Stock Claude）的那台裝置打開家計帳簿，會自動同步。'}</div>
+    <div class="sub">${inv ? `來源：${esc(inv.file)}・行情 ${esc(String(inv.asOf || '').slice(0, 10))}${inv.syncedAt ? '・同步於 ' + esc(localTime(inv.syncedAt)) : ''}` : '尚未匯入'}${stockLedgerLocal() ? '' : '<br>這台裝置的瀏覽器沒有投資總帳資料；請在有用投資總帳（Stock Claude）的那台裝置打開家計帳簿，會自動同步。'}${stockBackupLine()}</div>
     ${inv ? `<div class="list">${inv.holdings.sort((a, b) => b.mvTwd - a.mvTwd).map(h => `<div class="row" style="cursor:default"><span><span class="t">${esc(h.ticker)} <span class="sub">${esc(h.account)}</span></span><span class="m">${fmt(h.qty, 4)} 股・成本 ${fmt(h.costTwd)}</span></span><span class="a">${fmt(h.mvTwd)}<br><span class="sub ${h.mvTwd - h.costTwd < 0 ? 'negv' : 'pos'}">${sgn(h.mvTwd - h.costTwd)}</span></span></div>`).join('')}
       ${inv.external.map(h => `<div class="row" style="cursor:default"><span><span class="t">${esc(h.ticker)} <span class="sub">${esc(h.venue || '')}</span></span><span class="m">${esc(String(h.asOf || '').slice(0, 10))}</span></span><span class="a">${fmt(h.mvTwd)}</span></div>`).join('')}</div>
       ${inv.brokerCashTwd != null ? `<div class="sub">交割戶餘額 ${fmt(inv.brokerCashTwd)}${inv.brokerCashAt ? '（' + esc(String(inv.brokerCashAt).slice(5, 10).replace('-', '/')) + '）' : ''}（已含在兆豐存款，不重複計）</div>` : ''}` : '<div class="sub">到「匯入」選擇投資總帳匯出的 JSON。</div>'}
@@ -1466,6 +1466,40 @@ async function syncStockLedger(manual) {
   S.db.doc('raw/invest.live').set(snap).catch(() => {});
   toast('已從 ' + label + ' 同步投資部位'); return true;
 }
+// Stock Claude 的紀錄只存在這支手機。有改動時整份備份到私人資料 repo，那個檔可以直接匯入 Stock Claude。
+// 只讀 'stock-claude:db'；報價金鑰在另一個 key，不要讀也不要上傳。
+const SB_KEY = 'fin.stockBackup'; // { rev, at, repo }：上次備份的版本、時間、存到哪個資料 repo
+const dataRepo = () => S.db.owner + '/' + S.db.repo;
+const stockBackupInfo = () => { try { const x = JSON.parse(localStorage.getItem(SB_KEY) || 'null'); return x && x.repo === dataRepo() ? x : null; } catch (e) { return null; } }; // 換了資料 repo 就當作沒備份過
+const localTime = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('sv-SE').slice(0, 16); };
+const stockText = () => { try { return localStorage.getItem('stock-claude:db') || ''; } catch (e) { return ''; } };
+let stockBackupBusy = false, stockBackupKept = null; // kept：這次沒有覆蓋資料 repo 那份的原因
+// 資產頁那一行：沒備份成功也要看得出來，不能讓人以為有備份
+function stockBackupLine() {
+  const mine = E.stockBackup(stockText()), last = stockBackupInfo();
+  if (!mine) return '';
+  if (last && last.rev === mine.rev) return '<br>Stock Claude 已備份到資料 repo・' + esc(localTime(last.at));
+  const k = stockBackupKept;
+  if (k && k.why === 'newer') return '<br>資料 repo 的 Stock Claude 備份比這台新，沒有覆蓋';
+  if (k && k.why === 'fewer') return `<br><span style="color:var(--warn)">這台的 Stock Claude 只有 ${mine.count} 筆紀錄，備份裡有 ${k.count} 筆，先不覆蓋。</span>手機資料剛被清掉的話，先把備份匯入 Stock Claude；確定這台才是對的：<button class="linkbtn" data-act="sbforce">用這台的覆蓋</button>`;
+  return '<br>Stock Claude 有改動還沒備份' + (last ? '（上次 ' + esc(localTime(last.at)) + '）' : '');
+}
+async function backupStockClaude(force) {
+  if (stockBackupBusy || !S.db) return;
+  const text = stockText(), mine = E.stockBackup(text);
+  if (!mine || mine.rev === (stockBackupInfo() || {}).rev) return;
+  stockBackupBusy = true;
+  try {
+    let kept = null;
+    const r = await S.db.putText('backup/stock-claude.json', text, `備份 Stock Claude：${mine.trades} 筆交易、${mine.events} 筆資金紀錄`, old => { kept = force === true ? null : E.stockBackupKeep(old, mine); return !!kept; });
+    stockBackupKept = r === 'kept' ? kept : null;
+    if (r !== 'kept') localStorage.setItem(SB_KEY, JSON.stringify({ rev: mine.rev, at: new Date().toISOString(), repo: dataRepo() }));
+    if (S.tab === 'assets' && S.res) render();
+  } catch (e) { /* 離線或失敗：下次打開再試，資產頁會寫「還沒備份」 */ }
+  finally { stockBackupBusy = false; }
+}
+// 同步持股失敗也要備份
+const syncStocks = manual => syncStockLedger(manual).catch(e => { if (manual) toast('同步失敗：' + (e.message || e)); }).then(() => backupStockClaude()); // 不能直接傳函式：同步結果 true 會被當成「強制覆蓋」
 
 // ---------------------------------------------------------------- RECEIPT PHOTO（拍照記帳：讀電子發票 QR、照片存進資料 repo）
 const APP_V = ((document.querySelector('script[src*="app.js"]') || {}).src || '').split('v=')[1] || '';
@@ -2133,7 +2167,8 @@ document.addEventListener('click', async e => {
     if (saveConfig({ budgets, mealPlan, monthOverrides })) { closeSheet(); toast('預設已儲存（過去月份保留原本的額度）'); }
   }
   else if (a === 'mealdays') sheetMealDays();
-  else if (a === 'stocksync') syncStockLedger(true);
+  else if (a === 'stocksync') syncStocks(true);
+  else if (a === 'sbforce') { if (confirmTwice(t, '再按一次：用這台的蓋掉備份')) backupStockClaude(true); }
   else if (a === 'restorego') runRestore();
   else if (a === 'impcancel') { S.import = null; render(); }
   else if (a === 'impforce') { const x = S.import && S.import.items.find(i => i.id === t.dataset.id && i.state === '待確認'); if (x && confirmTwice(t, '確定覆蓋？再按一次')) { x.state = '更新'; x.forced = true; render(); } }
