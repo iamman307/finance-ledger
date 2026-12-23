@@ -39,3 +39,10 @@ test('資料健檢：空的、重複的、分類打錯的，一項一項處理�
   await t.tick(300); await t.sure('[data-act="healthfix"][data-k="double"]'); await t.synced(); eq([!!t.state().manual.d1, !!t.state().manual.d2], [true, false], '刪後存的那筆');
   await t.click('#sheet-root [data-act="editrow"]'); await t.pg.selectOption('#rowform [name="main"]', '餐飲'); await t.click('[data-act="saverow"]'); await t.synced(); eq([await t.count('.sheet'), await t.count('[data-to="@health"]')], [0, 0], '都處理完就不再提醒');
 });
+
+test('分類打錯的帳：打開編輯沒換分類就存，不會被悄悄清空', async () => {
+  const t = await start({ manual: [...F.base(), F.row('2030-05-09', { id: 'cc2', desc: '假車票二', main: '交通啊', sub: null, amount: 55 })] }); await t.open();
+  await t.click('[data-act="gomonth"][data-to="@health"]'); await t.click('#sheet-root [data-act="editrow"]'); eq(await t.value('#f-main'), '交通啊', '打開時要看得到本來選的，不能是空白');
+  await t.fill('#f-desc', '假車票二改描述'); await t.click('[data-act="saverow"]'); await t.synced();
+  eq(t.state().manual.cc2.main, '交通啊', '沒動到分類，存的時候不能不見');
+});

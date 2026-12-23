@@ -1356,8 +1356,8 @@ function askClose(outside) { // 點外面＝全部關掉；返回鍵＝回上一
 }
 document.addEventListener('pointerdown', e => { S.downOn = e.target; }, true);
 const opt = (vals, cur) => vals.map(v => Array.isArray(v) ? `<option value="${esc(v[0])}" ${v[0] === cur ? 'selected' : ''}>${esc(v[1])}</option>` : `<option ${v === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
-function mainOptions() {
-  const s = new Set(E.MAIN_CATS); for (const d of S.config.detailMap || []) s.add(d.main); ['負債', '融資成本', '歷史調整', '收入', '轉帳', '投資', '投資收入'].forEach(x => s.add(x)); return [...s];
+function mainOptions(cur) {
+  const s = new Set(E.MAIN_CATS); for (const d of S.config.detailMap || []) s.add(d.main); ['負債', '融資成本', '歷史調整', '收入', '轉帳', '投資', '投資收入'].forEach(x => s.add(x)); if (cur) s.add(cur); return [...s];
 }
 function subOptions(main) { return [...new Set((S.config.detailMap || []).filter(d => d.main === main).map(d => d.sub))]; }
 function accountOptions(cur) {
@@ -1391,7 +1391,7 @@ function sheetEditRow(key) {
       ${isManual && (r.paidBy || (r.type === 'Expense' && r.trip)) ? `<div class="field"><label for="f-paidby">誰先付的</label><input id="f-paidby" name="paidBy" list="wholist" value="${esc(r.paidBy || '')}" placeholder="我自己付的就留空" autocomplete="off"><div class="sub">填旅伴名字＝對方先付的：金額只填你那份，算成你欠對方（下面的代墊對象就不用填）。</div></div>` : ''}
       <div class="fields2"><div class="field"><label for="f-type">交易類型</label><select id="f-type" name="txType" ${r.src === 'BANK' ? 'disabled' : ''}>${opt(TX, r.type)}</select></div>
       <div class="field"><label for="f-life">算生活消費</label><select id="f-life" name="life">${opt([['1', '是'], ['0', '否']], String(r.life))}</select></div></div>
-      <div class="fields2"><div class="field"><label for="f-main">主分類</label><select id="f-main" name="main"><option value="">（未分類）</option>${opt(mainOptions(), r.main || '')}</select></div>
+      <div class="fields2"><div class="field"><label for="f-main">主分類</label><select id="f-main" name="main"><option value="">（未分類）</option>${opt(mainOptions(r.main), r.main || '')}</select></div>
       <div class="field"><label for="f-sub">次分類</label><input id="f-sub" name="sub" list="sublist" value="${esc(r.sub || '')}"><datalist id="sublist">${subOptions(r.main).map(s => `<option value="${esc(s)}">`).join('')}</datalist></div></div>
       <div class="fields2"><div class="field"><label for="f-share">我負擔金額${r.fx ? '（台幣）' : '（代墊時填）'}</label><input id="f-share" name="myShare" inputmode="decimal" value="${r.share ?? ''}" placeholder="全部是我的就留空"></div></div>
       ${whoEditor('f-who', rowPeople(r))}${r.fx ? (r.fx.cur === 'VND' ? '<div class="sub" style="margin-top:-6px">金額前面加 ₫ 就會用這筆的匯率換成台幣，例如 ₫450000。</div>' : '<div class="sub" style="margin-top:-6px">金額前面加 ¥ 就會用這筆的匯率換成台幣，例如 ¥4500。</div>') : ''}
