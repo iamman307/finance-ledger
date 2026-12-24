@@ -316,7 +316,8 @@ function emptySetup() {
 function viewHome() {
   const m = S.month; if (!m) return `<div class="panel empty"><b>還沒有任何資料</b><span class="sub">到「匯入」選擇 D:\\Finance 資料夾。</span><button class="btn primary" data-tab="data">前往匯入</button></div>`;
   const st = monthState(m), today = todayISO(), cur = m === today.slice(0, 7), s = E.monthStats(S.res.ledger, m, S.config.debts || []);
-  const allOk = st.appN && st.mega && st.esun && st.card && !st.pending && !st.cardOpen && !st.appBad;
+  const hasRec = st.appN > 0 || S.manual.some(x => (x.date || '').startsWith(m)); // 舊的 APP 匯出檔，或直接在 App 裡記的
+  const allOk = hasRec && st.mega && st.esun && st.card && !st.pending && !st.cardOpen && !st.appBad;
   const head = `<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap">
     <h1 class="view">${mLabel(m)}</h1>
     ${cur ? `<span class="pill acc">第 ${+today.slice(8)} 天／${E.util.monthDays(m)} 天</span>` : `<span class="pill ${allOk ? 'ok' : 'warn'}">${allOk ? '月結資料齊全' : '月結尚未完成'}</span>`}
